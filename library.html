@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADX 谱库</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.55 system-ui, 'Microsoft YaHei', sans-serif; background: #101822; color: #eaf0f6; }
+  body { max-width: 960px; padding: 24px; margin: auto; }
+  header, form, nav, li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  header { justify-content: space-between; }
+  form { background: #192737; border: 1px solid #324457; border-radius: 12px; margin-block: 16px; padding: 14px; }
+  label { display: grid; gap: 4px; color: #bfcedc; font-size: .9rem; }
+  input, button, select { font: inherit; border: 1px solid #4c677f; border-radius: 6px; background: #132235; color: inherit; padding: 6px 9px; min-width: 0; }
+  input[type=number] { width: 5em; }
+  button { cursor: pointer; background: #174669; }
+  button:disabled { opacity: .5; cursor: default; }
+  ul { padding: 0; }
+  li { padding: 10px 0; border-bottom: 1px solid #344352; }
+  .cover { width: 56px; height: 56px; flex: 0 0 56px; background: #243445; border-radius: 7px; overflow: hidden; }
+  .cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  li strong { flex: 1 1 250px; }
+  small, #status { color: #b6c7d8; }
+  section { margin-block: 20px; }
+  [hidden] { display: none !important; }
+  #session { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+  output { overflow-wrap: anywhere; }
+</style>
+<body>
+<header><h1>ADX 谱库</h1><div id="session" hidden><span id="identity"></span><button id="logout" type="button">退出</button></div></header>
+<form id="signin">
+  <label>账号<input name="username" autocomplete="username" maxlength="64" required></label>
+  <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+  <button value="login">登录</button><button id="register" value="register">注册</button>
+</form>
+<p id="account-status" role="status"></p>
+<form id="filters" hidden>
+  <label>搜索<input name="q" type="search" placeholder="曲名或作者"></label>
+  <label>来源<select name="source"><option value="all">全部</option><option value="pc">外部谱库</option><option value="server">服务器</option></select></label>
+  <label>精确等级<input name="level" placeholder="如 13+" size="8"></label>
+  <label>最低等级<input name="min" type="number" min="0" max="20" step="0.1"></label>
+  <label>最高等级<input name="max" type="number" min="0" max="20" step="0.1"></label>
+  <button>查询</button>
+</form>
+<form id="upload" hidden><label>上传单曲 ZIP<input id="file" type="file" accept=".zip,application/zip" required></label><button>上传</button></form>
+<section id="upload-requests" hidden>
+  <h2>申请上传</h2>
+  <p>先提交谱面信息，审核通过后再上传 ZIP。每个账号最多保留 10 条待审核申请。</p>
+  <form id="upload-request">
+    <label>备注<input id="request-note" maxlength="180"></label>
+    <label>单曲 ZIP<input id="request-file" type="file" accept=".zip,application/zip" required></label>
+    <button>提交谱面信息</button>
+  </form>
+  <output id="request-status" role="status"></output>
+  <button id="reload-requests" type="button">刷新我的申请</button>
+  <ul id="my-requests"></ul>
+</section>
+<p id="status" role="status"></p>
+<main id="results"></main>
+<script type="module">
+  import { describeChartZip, fingerprintChartZip, sha256 } from '/library/fingerprint.mjs';
+  const byId = id => document.getElementById(id);
+  const status = byId('status');
+  const filters = byId('filters');
+  const results = byId('results');
+  const names = { pc: '外部谱库', server: '服务器' };
+  const reviewStatuses = { pending: '等待审核', approved: '已通过，可上传', publishing: '正在发布',
+    published: '已发布', rejected: '已驳回' };
+  const limit = 50;
+  let account = null;
+  let page = 0;
+  let queryVersion = 0;
+  let covers;
+  let coverRequests;
+
+  async function request(path, options = {}) {
+    const response = await fetch(path, options);
+    if (!response.ok) throw new Error((await response.json()).error || `请求失败 (${response.status})`);
+    return response;
+  }
+
+  function call(path, options) {
+    return request('/api/library/charts' + path, options);
+  }
+
+  async function refreshAccount() {
+    const state = await (await request('/api/accounts/me')).json();
+    account = state.account;
+    const active = account?.status === 'active';
+    const canBrowse = Boolean(active && (account.download || account.upload));
+    byId('signin').hidden = Boolean(account);
+    byId('register').hidden = !state.registrationOpen;
+    byId('session').hidden = !account;
+    byId('identity').textContent = account?.username ?? '';
+    byId('upload-requests').hidden = !account;
+    filters.hidden = !canBrowse;
+    byId('upload').hidden = !(active && account.upload);
+    byId('account-status').textContent = !account ? '登录后可使用获准的谱库权限，也可以提交谱面审核。' :
+      !active ? '账号等待审核。你仍可以提交上传申请。' :
+      !canBrowse ? '此账号尚未获准下载或上传。你可以提交上传申请。' : '';
+    if (canBrowse) {
+      page = 0;
+      await query();
+    } else {
+      ++queryVersion;
+      covers?.disconnect();
+      coverRequests?.abort();
+      results.replaceChildren();
+      status.textContent = '';
+    }
+    if (account) await refreshRequests();
+    else byId('my-requests').replaceChildren();
+  }
+
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+  }
+
+  function coverFor(item) {
+    const tile = element('div', '');
+    tile.className = 'cover';
+    if (item.hasCover) {
+      tile.dataset.chartId = item.id;
+      tile.dataset.source = item.source;
+      covers.observe(tile);
+    }
+    return tile;
+  }
+
+  async function showCover(tile, signal) {
+    try {
+      const response = await call(`/${tile.dataset.chartId}/thumbnail?source=${tile.dataset.source}`, { signal });
+      const data = await response.blob();
+      if (signal.aborted) return;
+      const objectUrl = URL.createObjectURL(data);
+      const image = document.createElement('img');
+      image.alt = '';
+      image.decoding = 'async';
+      const cleanup = () => URL.revokeObjectURL(objectUrl);
+      image.addEventListener('load', cleanup, { once: true });
+      image.addEventListener('error', () => { cleanup(); image.remove(); }, { once: true });
+      image.src = objectUrl;
+      tile.append(image);
+    } catch {
+      // Leave the reserved space visible if the cover is unavailable or the page has changed.
+    }
+  }
+
+  async function download(item, button) {
+    button.disabled = true;
+    status.textContent = `正在下载 ${item.title}…`;
+    try {
+      let blob;
+      let viaOss = false;
+      try {
+        const ticket = await (await call(`/${item.id}/transfer?source=${item.source}`)).json();
+        if (ticket.mode === 'oss') {
+          const response = await fetch(ticket.url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+            signal: AbortSignal.timeout(120000) });
+          if (response.ok) {
+            const data = await response.blob();
+            if (data.size === ticket.bytes) {
+              blob = data;
+              viaOss = true;
+              if (ticket.receipt) void call(`/download-receipt/${ticket.receipt}`, { method: 'POST', keepalive: true }).catch(() => {});
+            }
+          }
+        }
+      } catch {
+        // The binary download endpoint can still serve this package.
+      }
+      blob ??= await (await call(`/${item.id}/download?source=${item.source}`)).blob();
+      const fileUrl = URL.createObjectURL(blob);
+      const link = element('a', '');
+      link.href = fileUrl;
+      link.download = item.filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
+      status.textContent = `已下载 ${item.title}${viaOss ? '（上海 OSS）' : ''}`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function query() {
+    const version = ++queryVersion;
+    status.textContent = '正在查询…';
+    const params = new URLSearchParams(new FormData(filters));
+    for (const [key, value] of [...params.entries()]) if (!value.trim()) params.delete(key);
+    params.set('offset', page * limit);
+    params.set('limit', limit);
+    try {
+      const { sources } = await (await call('?' + params)).json();
+      if (version !== queryVersion) return;
+      covers?.disconnect();
+      coverRequests?.abort();
+      coverRequests = new AbortController();
+      const signal = coverRequests.signal;
+      covers = new IntersectionObserver((entries, observer) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          observer.unobserve(entry.target);
+          showCover(entry.target, signal);
+        }
+      }, { rootMargin: '160px' });
+      results.replaceChildren();
+      for (const group of sources) {
+        const section = element('section', '');
+        section.append(element('h2', names[group.source]));
+        results.append(section);
+        if (!group.online) {
+          section.append(element('p', '存储离线'));
+          continue;
+        }
+        section.append(element('p', `共 ${group.total} 首${group.scanning ? '，索引更新中' : ''}`));
+        const list = element('ul', '');
+        section.append(list);
+        for (const item of group.items) {
+          const row = element('li', '');
+          row.append(coverFor(item), element('strong', item.title), element('small', item.artist),
+            element('small', Object.values(item.levels).join(' / ')));
+          if (account?.download) {
+            const button = element('button', '下载');
+            button.addEventListener('click', () => download(item, button));
+            row.append(button);
+          }
+          list.append(row);
+        }
+      }
+      const previous = element('button', '上一页');
+      previous.disabled = page === 0;
+      previous.addEventListener('click', () => { page--; query(); });
+      const next = element('button', '下一页');
+      next.disabled = !sources.some(group => group.total > (page + 1) * limit);
+      next.addEventListener('click', () => { page++; query(); });
+      const nav = element('nav', '');
+      nav.append(previous, next);
+      results.append(nav);
+      status.textContent = '';
+    } catch (error) {
+      if (version === queryVersion) status.textContent = error.message;
+    }
+  }
+
+  byId('signin').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const action = event.submitter?.value === 'register' ? 'register' : 'login';
+    const buttons = [...form.querySelectorAll('button')];
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      await request('/api/accounts/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.fromEntries(new FormData(form))) });
+      form.reset();
+      if (action === 'register') byId('account-status').textContent = '已注册，等待管理员审批。现在可以登录查看状态。';
+      else await refreshAccount();
+    } catch (error) {
+      byId('account-status').textContent = error.message;
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  });
+
+  byId('logout').addEventListener('click', async () => {
+    try {
+      await request('/api/accounts/logout', { method: 'POST' });
+      await refreshAccount();
+    } catch (error) {
+      byId('account-status').textContent = error.message;
+    }
+  });
+
+  byId('upload-request').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const out = byId('request-status');
+    const file = byId('request-file').files[0];
+    if (!file || !file.size || file.size > 24 * 1024 * 1024) {
+      out.textContent = '请选择 24 MiB 以内的单曲 ZIP。';
+      return;
+    }
+    const button = form.querySelector('button');
+    button.disabled = true;
+    out.textContent = '正在本机读取谱面信息…';
+    try {
+      const chart = await describeChartZip(new Uint8Array(await file.arrayBuffer()));
+      const payload = { ...chart, filename: Array.from(file.name).slice(0, 240).join(''), bytes: file.size, note: byId('request-note').value };
+      await request('/api/accounts/upload-requests', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload) });
+      form.reset();
+      await refreshRequests();
+      out.textContent = '谱面信息已提交，等待审核。';
+    } catch (error) {
+      out.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  async function refreshRequests() {
+    const { requests } = await (await request('/api/accounts/upload-requests')).json();
+    const list = byId('my-requests');
+    list.replaceChildren();
+    for (const ticket of requests) {
+      const row = element('li', '');
+      row.append(element('strong', ticket.title), element('small', reviewStatuses[ticket.status]));
+      if (ticket.status === 'approved') {
+        const form = document.createElement('form');
+        const label = element('label', '选择原 ZIP');
+        const field = document.createElement('input');
+        field.type = 'file';
+        field.accept = '.zip,application/zip';
+        field.required = true;
+        label.append(field);
+        const button = element('button', '上传已审核谱包');
+        form.append(label, button);
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          button.disabled = true;
+          const out = byId('request-status');
+          try {
+            const file = field.files[0];
+            if (!file || file.size !== ticket.bytes ||
+                await sha256(await file.arrayBuffer()) !== ticket.archiveSha256) throw new Error('请选择提交审核时使用的同一个 ZIP。');
+            out.textContent = '正在上传已审核谱包…';
+            const response = await request(`/api/accounts/upload-requests/${ticket.id}/package`, {
+              method: 'POST', body: file, headers: { 'Content-Type': 'application/zip' } });
+            const { request: published } = await response.json();
+            await refreshRequests();
+            out.textContent = '已发布到' + names[published.source];
+          } catch (error) {
+            out.textContent = error.message;
+          } finally { button.disabled = false; }
+        });
+        row.append(form);
+      }
+      list.append(row);
+    }
+  }
+
+  byId('reload-requests').addEventListener('click', () =>
+    refreshRequests().catch(error => { byId('request-status').textContent = error.message; }));
+
+  filters.addEventListener('submit', event => { event.preventDefault(); page = 0; query(); });
+
+  async function uploadChart(file, bytes) {
+    let ticket;
+    try {
+      ticket = await (await call('/upload-transfer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bytes: file.size, sha256: await sha256(bytes) }) })).json();
+      if (ticket.mode === 'oss') {
+        const sent = await fetch(ticket.url, { method: 'PUT', headers: ticket.headers, body: file,
+          credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(180000) });
+        if (!sent.ok) ticket = null;
+      }
+    } catch {
+      ticket = null;
+    }
+    if (ticket?.mode === 'oss') {
+      status.textContent = '已传到上海 OSS，正在校验并入库…';
+      return call(`/upload-transfer/${ticket.id}/complete`, { method: 'POST' });
+    }
+    return call('', { method: 'POST', body: file, headers: { 'Content-Type': 'application/zip' } });
+  }
+
+  byId('upload').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('button');
+    const file = byId('file').files[0];
+    if (!file || file.size < 1 || file.size > 24 * 1024 * 1024) {
+      status.textContent = '请选择 24 MiB 以内的单曲 ZIP。';
+      return;
+    }
+    button.disabled = true;
+    try {
+      status.textContent = '正在读取音乐和谱面并检查谱库…';
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const fingerprints = await fingerprintChartZip(bytes);
+      const { chart } = await (await call('/duplicates?' + new URLSearchParams(fingerprints))).json();
+      if (chart) {
+        status.textContent = `${names[chart.source]}已有 ${chart.title}，已跳过上传。`;
+        byId('file').value = '';
+        return;
+      }
+      status.textContent = '正在上传…';
+      const response = await uploadChart(file, bytes);
+      const saved = await response.json();
+      const source = names[response.headers.get('X-Chart-Storage')];
+      byId('file').value = '';
+      await query();
+      status.textContent = saved.reused ? `${source}已有此谱包，未保存重复副本。` : '已保存到' + source;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  refreshAccount().catch(error => { byId('account-status').textContent = error.message; });
+</script>

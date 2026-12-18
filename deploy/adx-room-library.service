@@ -1,0 +1,22 @@
+[Unit]
+Description=ADX Room chart library
+After=network.target
+
+[Service]
+User=adx-room
+WorkingDirectory=/opt/adx-room/current
+EnvironmentFile=/etc/adx-room/library.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env python3 -B library.py --port 18767 --data /var/lib/adx-room-library --quota 268435456
+StateDirectory=adx-room-library
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

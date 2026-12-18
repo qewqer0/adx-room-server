@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADX 谱库管理</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.55 system-ui, 'Microsoft YaHei', sans-serif; background: #101822; color: #eaf0f6; }
+  body { max-width: 1040px; margin: auto; padding: 24px; }
+  header, form, .actions, article { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  header { justify-content: space-between; }
+  section { margin-block: 22px; }
+  form, article { background: #192737; border: 1px solid #324457; border-radius: 10px; padding: 12px; margin-block: 10px; }
+  article > div:first-child { flex: 1 1 220px; }
+  label { display: grid; gap: 3px; color: #c1d0df; font-size: .93rem; }
+  label.check { display: flex; align-items: center; gap: 5px; }
+  input, select, button { font: inherit; max-width: 100%; min-width: 0; color: inherit; background: #132235; border: 1px solid #4c677f; border-radius: 6px; padding: 5px 8px; }
+  button { cursor: pointer; background: #174669; }
+  button:disabled { cursor: default; opacity: .55; }
+  a { color: #9fd5ff; }
+  small, output { color: #b7c7d7; overflow-wrap: anywhere; }
+  p { margin: 4px 0; overflow-wrap: anywhere; }
+  [hidden] { display: none !important; }
+</style>
+<body>
+<header><h1>ADX 谱库管理</h1><a href="/library">返回谱库</a></header>
+<form id="unlock"><label>管理员令牌<input id="secret" type="password" autocomplete="off" required></label><button>进入管理</button></form>
+<output id="message" role="status"></output>
+<main id="console" hidden>
+  <section>
+    <h2>注册设置</h2>
+    <form id="registration"><label class="check"><input id="registration-open" type="checkbox">开放自行注册</label><button>保存设置</button></form>
+  </section>
+  <section>
+    <h2>帐号与权限</h2>
+    <details><summary>创建账号</summary>
+      <form id="create-account">
+        <label>账号<input name="username" maxlength="64" required></label>
+        <label>初始密码<input name="password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required></label>
+        <label class="check"><input name="download" type="checkbox">下载</label>
+        <label class="check"><input name="upload" type="checkbox">直接上传</label>
+        <button>创建</button>
+      </form>
+    </details>
+    <label>筛选账号<input id="filter" type="search"></label>
+    <div id="account-list"></div>
+  </section>
+  <section>
+    <h2>谱面上传申请</h2>
+    <button id="refresh">刷新列表</button>
+    <div id="request-list"></div>
+  </section>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const message = byId('message');
+  const accountStatus = { pending: '待审批', active: '启用', disabled: '停用' };
+  const requestStatus = { pending: '待审核', approved: '已通过，等待申请人上传', publishing: '发布中',
+    published: '已发布', rejected: '已驳回' };
+  const source = { pc: '外部谱库', server: '服务器' };
+  let token = '';
+  let accounts = [];
+
+  async function call(path, options = {}) {
+    const response = await fetch('/api/admin' + path, { ...options,
+      headers: { ...options.headers, Authorization: 'Bearer ' + token } });
+    if (!response.ok) throw new Error((await response.json()).error || `请求失败 (${response.status})`);
+    return response;
+  }
+
+  function change(path, method, value) {
+    return call(path, { method, body: JSON.stringify(value), headers: { 'Content-Type': 'application/json' } });
+  }
+
+  function element(tag, value) {
+    const node = document.createElement(tag);
+    node.textContent = value;
+    return node;
+  }
+
+  function labeled(text, input, check = false) {
+    const label = element('label', '');
+    if (check) label.className = 'check';
+    if (check) label.append(input, document.createTextNode(text));
+    else label.append(document.createTextNode(text), input);
+    return label;
+  }
+
+  function permission(form, text, checked) {
+    const field = document.createElement('input');
+    field.type = 'checkbox';
+    field.checked = checked;
+    form.append(labeled(text, field, true));
+    return field;
+  }
+
+  function renderAccounts() {
+    const list = byId('account-list');
+    const filter = byId('filter').value.trim().toLocaleLowerCase();
+    list.replaceChildren();
+    for (const account of accounts.filter(item => item.username.toLocaleLowerCase().includes(filter))) {
+      const form = document.createElement('form');
+      const status = document.createElement('select');
+      for (const [value, label] of Object.entries(accountStatus)) {
+        const option = element('option', label);
+        option.value = value;
+        status.append(option);
+      }
+      status.value = account.status;
+      form.append(element('strong', account.username), labeled('状态', status));
+      const download = permission(form, '下载', account.download);
+      const upload = permission(form, '直接上传', account.upload);
+      const password = document.createElement('input');
+      password.type = 'password';
+      password.minLength = 10;
+      password.maxLength = 256;
+      password.autocomplete = 'new-password';
+      const button = element('button', '保存');
+      form.append(labeled('重置密码（可选）', password), button);
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        button.disabled = true;
+        try {
+          const payload = { status: status.value, download: download.checked, upload: upload.checked };
+          if (password.value) payload.password = password.value;
+          await change('/accounts/' + encodeURIComponent(account.username), 'PATCH', payload);
+          await refresh();
+          message.textContent = `已更新 ${account.username}`;
+        } catch (error) {
+          message.textContent = error.message;
+        } finally { button.disabled = false; }
+      });
+      list.append(form);
+    }
+  }
+
+  function action(text, onClick) {
+    const button = element('button', text);
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      const group = [...button.parentElement.querySelectorAll('button')];
+      group.forEach(control => { control.disabled = true; });
+      try { await onClick(); }
+      catch (error) { message.textContent = error.message; }
+      finally { group.forEach(control => { control.disabled = false; }); }
+    });
+    return button;
+  }
+
+  function renderRequests(requests) {
+    const list = byId('request-list');
+    list.replaceChildren();
+    if (!requests.length) list.append(element('p', '暂无上传申请。'));
+    for (const ticket of requests) {
+      const row = element('article', '');
+      const details = element('div', '');
+      details.append(element('strong', ticket.title), element('p',
+        `${ticket.account} · ${ticket.artist || '未知作者'} · ${(ticket.bytes / 1048576).toFixed(2)} MiB · ${requestStatus[ticket.status]}`),
+      element('p', Object.entries(ticket.levels).map(([slot, level]) => `槽位 ${slot} ${level}`).join(' / ')),
+      element('small', ticket.filename));
+      if (ticket.note) details.append(element('small', ticket.note));
+      if (ticket.source) details.append(element('p', '已发布到 ' + source[ticket.source]));
+      row.append(details);
+      if (ticket.status === 'pending') {
+        const buttons = element('div', '');
+        buttons.className = 'actions';
+        for (const [value, text] of [['approve', '通过审核'], ['reject', '驳回']]) {
+          buttons.append(action(text, async () => {
+            await change('/upload-requests/' + ticket.id, 'PATCH', { action: value });
+            await refresh();
+            message.textContent = value === 'approve' ? '信息审核通过，等待申请人上传 ZIP。' : '申请已驳回。';
+          }));
+        }
+        row.append(buttons);
+      }
+      list.append(row);
+    }
+  }
+
+  async function refresh() {
+    const [userResponse, requestResponse] = await Promise.all([call('/accounts'), call('/upload-requests')]);
+    const state = await userResponse.json();
+    accounts = state.accounts;
+    byId('registration-open').checked = state.registrationOpen;
+    renderAccounts();
+    renderRequests((await requestResponse.json()).requests);
+  }
+
+  byId('unlock').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    token = byId('secret').value.trim();
+    try {
+      await refresh();
+      form.reset();
+      form.hidden = true;
+      byId('console').hidden = false;
+      message.textContent = '';
+    } catch (error) {
+      token = '';
+      message.textContent = error.message;
+    }
+  });
+  byId('registration').addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      await change('/registration', 'PATCH', { open: byId('registration-open').checked });
+      message.textContent = '注册设置已保存。';
+    } catch (error) { message.textContent = error.message; }
+  });
+  byId('create-account').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      await change('/accounts', 'POST', { username: data.get('username'), password: data.get('password'),
+        download: data.has('download'), upload: data.has('upload') });
+      form.reset();
+      await refresh();
+      message.textContent = '账号已创建。';
+    } catch (error) { message.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+  byId('filter').addEventListener('input', renderAccounts);
+  byId('refresh').addEventListener('click', () => refresh().catch(error => { message.textContent = error.message; }));
+</script>

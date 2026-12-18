@@ -1,0 +1,23 @@
+[Unit]
+Description=ADX Room gateway
+After=network.target adx-room-library.service
+Wants=adx-room-library.service
+
+[Service]
+User=adx-room
+WorkingDirectory=/opt/adx-room/current
+EnvironmentFile=/etc/adx-room/gateway.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node gateway.mjs
+StateDirectory=adx-room
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

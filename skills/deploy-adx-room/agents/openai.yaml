@@ -1,0 +1,4 @@
+interface:
+  display_name: "搭建 ADX 联机服务器"
+  short_description: "部署 ADX 房间和谱库，配置 HTTPS、电脑存储并验证双人联机"
+  default_prompt: "使用 $deploy-adx-room 在我指定的 Linux 主机搭建 ADX 服务，检查现有网站和端口，并验证双人联机。"

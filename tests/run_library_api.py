@@ -1,0 +1,356 @@
+"""Integration test against real temporary gateway and storage processes."""
+
+import json
+import hashlib
+import os
+import secrets
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import closing
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library import content_pair, room_digest, room_files
+from test_library import fixture, repack
+
+
+def reserve_ports():
+    sockets = [socket.socket() for _ in range(3)]
+    try:
+        for listener in sockets:
+            listener.bind(("127.0.0.1", 0))
+        return [listener.getsockname()[1] for listener in sockets]
+    finally:
+        for listener in sockets:
+            listener.close()
+
+
+def run(root):
+    gateway_port, pc_port, server_port = reserve_ports()
+    legacy_token = secrets.token_hex(32)
+    admin_token = secrets.token_hex(32)
+    token = None
+    storage_secret = secrets.token_hex(32)
+    pc_secret = secrets.token_hex(32)
+    state = Path(root)
+    env = dict(os.environ, ADX_PORT=str(gateway_port), ADX_HOST="127.0.0.1", ADX_STATE=str(state / "rooms"),
+               ADX_PC_LIBRARY_PORT=str(pc_port), ADX_SERVER_LIBRARY_PORT=str(server_port), ADX_LIBRARY_TOKEN=legacy_token,
+               ADX_ACCOUNT_ADMIN_TOKEN=admin_token, ADX_ACCOUNTS_DB=str(state / "accounts.sqlite3"),
+               ADX_PC_STORAGE_SECRET=pc_secret, ADX_STORAGE_SECRET=storage_secret, ADX_TLS_CERT="", ADX_TLS_KEY="", ADX_DOWNLOAD_BPS="0",
+               ADX_OSS_BUCKET="", ADX_OSS_ROLE="", ADX_APK_DIR=str(state / "downloads"))
+    processes = []
+
+    def spawn(args, env=env):
+        process = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL)
+        processes.append(process)
+        return process
+
+    def stop(process):
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=12)
+
+    def call(path, body=None, authorized=True, player=None, method=None, authorization=None, cookie=None, package_id=None,
+             byte_range=None):
+        bearer = authorization or (token if authorized else None)
+        headers = {"Authorization": "Bearer " + bearer} if bearer else {}
+        if isinstance(body, dict):
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body).encode()
+        if cookie:
+            headers["Cookie"] = cookie
+        if player is not None:
+            headers = {"X-Player": player}
+        if package_id is not None:
+            headers["X-Chart-Package"] = package_id
+        if byte_range is not None:
+            headers["Range"] = byte_range
+        req = Request(f"http://127.0.0.1:{gateway_port}{path}", headers=headers, data=body, method=method)
+        with urlopen(req, timeout=4) as response:
+            return response.status, response.headers, response.read()
+
+    def rejected(status, path, **options):
+        try:
+            call(path, **options)
+        except HTTPError as error:
+            assert error.code == status, (error.code, status, path, error.read())
+        else:
+            raise AssertionError(f"Expected HTTP {status} at {path}")
+
+    def login(name):
+        _, headers, body = call("/api/accounts/login", {"username": name, "password": "integration test password"}, authorized=False)
+        assert "HttpOnly" in headers["Set-Cookie"] and "SameSite=Strict" in headers["Set-Cookie"]
+        return json.loads(body)
+
+    def store(source, port):
+        interpreter = [sys.executable, "-B"]
+        if source == "server":
+            interpreter.append("-S")  # Exercise gateway decoding when Pillow is absent on ECS.
+        root_args = ["--root", str(state / "original")] if source == "pc" else []
+        return spawn(interpreter + ["library.py", "--port", str(port), "--data", str(state / source)] + root_args,
+                     env=dict(env, ADX_STORAGE_SECRET=pc_secret) if source == "pc" else env)
+
+    try:
+        (state / "original").mkdir()
+        (state / "downloads").mkdir()
+        apk_name = "astrodx-2.2.0.0023-lan.17.apk"
+        apk_contents = b"PK fake client for download tests"
+        (state / "downloads" / apk_name).write_bytes(apk_contents)
+        resident = fixture("Already on the PC")
+        with ZipFile(state / "original" / "Volume.zip", "w") as volume:
+            volume.writestr("Existing.zip", resident)
+        pc = store("pc", pc_port)
+        store("server", server_port)
+        gateway = spawn(["node", "gateway.mjs"])
+        catalog = "/api/library/charts"
+        revision_path = catalog + "/revision"
+        admin = "/api/admin/accounts"
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                health = json.loads(call("/api/health", authorized=False)[2])
+                if health["ok"]:
+                    break
+            except URLError:
+                pass
+            time.sleep(0.2)
+        else:
+            raise AssertionError("Temporary services did not become ready")
+
+        apk_path = "/downloads/" + apk_name
+        code, headers, data = call(apk_path, authorized=False, method="HEAD")
+        assert code == 200 and not data and int(headers["Content-Length"]) == len(apk_contents)
+        assert "attachment" in headers["Content-Disposition"] and headers["Accept-Ranges"] == "bytes"
+        assert call(apk_path, authorized=False)[2] == apk_contents
+        code, headers, data = call(apk_path, authorized=False, byte_range="bytes=0-3")
+        assert code == 206 and data == apk_contents[:4] and headers["Content-Range"] == f"bytes 0-3/{len(apk_contents)}"
+        assert call(apk_path, authorized=False, byte_range="bytes=-4")[2] == apk_contents[-4:]
+        rejected(416, apk_path, authorized=False, byte_range="bytes=99-")
+        rejected(404, "/downloads/astrodx-2.2.0.0023-lan.99.apk", authorized=False)
+
+        call(admin, {"username": "catalog-user", "password": "integration test password", "download": True, "upload": True},
+             authorization=admin_token)
+        token = login("catalog-user")["token"]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            sources = json.loads(call(catalog)[2])["sources"]
+            if all(item["online"] for item in sources) and any(item.get("total") for item in sources if item["source"] == "pc"):
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("Temporary storage did not become ready")
+
+        rejected(401, catalog, authorization=legacy_token)
+        rejected(401, admin, authorization=token)
+        rejected(401, revision_path, authorized=False)
+        rejected(400, revision_path + "?source=invalid")
+        assert json.loads(call("/api/accounts/me", authorized=False, cookie="adx_session=" + token)[2])["account"]["username"] == "catalog-user"
+
+        def catalog_revision(query=""):
+            revision = json.loads(call(revision_path + query)[2])["sha256"]
+            assert len(revision) == 64 and all(char in "0123456789abcdef" for char in revision)
+            return revision
+
+        initial_all = catalog_revision()
+        initial_pc = catalog_revision("?source=pc")
+        initial_server = catalog_revision("?source=server")
+        assert initial_all == catalog_revision("?source=all&offset=5&limit=1&q=no-match")
+
+        try:
+            call(catalog, authorized=False)
+            raise AssertionError("Unauthenticated request was accepted")
+        except HTTPError as error:
+            assert error.code == 401
+
+        sha = hashlib.sha256(resident).hexdigest()
+        duplicate = json.loads(call(f"{catalog}/duplicates?sha256={sha}&bytes={len(resident)}")[2])["chart"]
+        assert duplicate["source"] == "pc" and duplicate["filename"] == "Existing.zip"
+        status, _, same = call(catalog, body=resident)
+        assert status == 200 and json.loads(same)["reused"] and not list((state / "pc" / "uploads").glob("*.zip"))
+        rewrapped = repack(resident)
+        chart_sha, music_sha = content_pair(rewrapped)
+        pair_query = f"{catalog}/duplicates?chartSha256={chart_sha}&musicSha256={music_sha}"
+        matched = json.loads(call(pair_query)[2])["chart"]
+        assert matched["source"] == "pc" and matched["id"] == duplicate["id"]
+        status, _, same = call(catalog, body=rewrapped)
+        assert status == 200 and json.loads(same)["reused"] and not list((state / "pc" / "uploads").glob("*.zip"))
+        assert catalog_revision() == initial_all
+        _, _, unmatched = call(pair_query.replace(music_sha, "0" * 64))
+        assert json.loads(unmatched)["chart"] is None
+
+        room_creation = json.loads(call("/api/create", body=b'{"name":"cache test"}', authorized=False)[2])
+        player = room_creation["token"]
+        path = "/api/room/" + room_creation["room"]["code"]
+        try:
+            chart_hash = room_digest(room_files(resident)[1])
+            check = json.dumps({"chartHash": chart_hash, "difficulty": 5}).encode()
+            selection = json.loads(call(path + "/check", body=check, player=player)[2])
+            assert selection["song"]["chartHash"] == chart_hash and selection["chartId"].endswith(":5")
+            assert call(path + "/package", player=player, package_id=selection["song"]["id"])[2].startswith(b"PK")
+            miss = json.dumps({"chartHash": "0" * 64, "difficulty": 5}).encode()
+            assert json.loads(call(path + "/check", body=miss, player=player)[2]) == {"exists": False}
+        finally:
+            call(path + "/leave", body=b"{}", player=player)
+
+        body = fixture("PC upload integration")
+        code, headers, payload = call(catalog, body=body)
+        assert code == 201 and headers["X-Chart-Storage"] == "pc"
+        assert catalog_revision() != initial_all and catalog_revision("?source=pc") != initial_pc
+        assert catalog_revision("?source=server") == initial_server
+        pc_id = json.loads(payload)["id"]
+        assert json.loads(payload)["hasCover"]
+        assert (state / "pc" / "uploads" / (pc_id + ".zip")).read_bytes() == body
+        assert call(f"{catalog}/{pc_id}/download?source=pc")[2] == body
+        activity_path = state / "pc" / "logs" / "activity.sqlite3"
+
+        def wait_for_events(path, check):
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                if path.exists():
+                    with closing(sqlite3.connect(str(path))) as db:
+                        events = [json.loads(row[0]) for row in db.execute("SELECT payload FROM events")]
+                    if check(events):
+                        return
+                time.sleep(0.2)
+            raise AssertionError(f"Activity events were not saved to {path}")
+
+        wait_for_events(activity_path, lambda events:
+                        any(row["event"] == "room_created" and row["room"] == room_creation["room"]["code"] for row in events)
+                        and any(row["event"] == "completed" and row.get("file") == "package"
+                                and row["room"] == room_creation["room"]["code"] for row in events)
+                        and any(row["event"] == "completed" and row.get("chartId") == pc_id
+                                and row["bytes"] == len(body) for row in events))
+        download_path = f"{catalog}/{pc_id}/download?source=pc"
+        transfer = f"{catalog}/{pc_id}/transfer?source=pc"
+        rejected(401, transfer, authorized=False)
+        assert json.loads(call(transfer)[2]) == {"mode": "proxy", "url": download_path}
+        assert json.loads(call(f"{catalog}/upload-transfer", {"bytes": len(body), "sha256": pc_id})[2]) == {"mode": "proxy"}
+        rejected(401, "/api/admin/library/oss-cache", body={"source": "pc", "id": pc_id})
+        rejected(503, "/api/admin/library/oss-cache", body={"source": "pc", "id": pc_id}, authorization=admin_token)
+        call(admin, {"username": "upload-only", "password": "integration test password", "upload": True},
+             authorization=admin_token)
+        rejected(403, transfer, authorization=login("upload-only")["token"])
+        filtered = json.loads(call(catalog + "?source=pc&level=13%2B&q=PC%20upload")[2])["sources"][0]
+        assert filtered["total"] == 1 and filtered["items"][0]["id"] == pc_id and filtered["items"][0]["hasCover"]
+        cover_path = f"{catalog}/{pc_id}/thumbnail?source=pc"
+        try:
+            call(cover_path, authorized=False)
+            raise AssertionError("Unauthenticated thumbnail request was accepted")
+        except HTTPError as error:
+            assert error.code == 401
+        _, headers, image = call(cover_path)
+        assert headers["Content-Type"] == "image/webp" and image[8:12] == b"WEBP"
+        try:
+            from PIL import Image
+        except ImportError:
+            pass
+        else:
+            with Image.open(BytesIO(image)) as thumbnail:
+                assert thumbnail.size == (320, 200), thumbnail.size
+
+        review_api = "/api/accounts/upload-requests"
+        review_admin = "/api/admin/upload-requests"
+        new_account = {"username": "审谱用户", "password": "integration test password"}
+        call("/api/accounts/register", new_account, authorized=False)
+        pending = login(new_account["username"])
+        assert pending["account"]["status"] == "pending"
+        pending_token = pending["token"]
+        rejected(403, catalog, authorization=pending_token)
+        payload = fixture("Reviewed chart integration")
+        chart_hash, music_hash = content_pair(payload)
+        draft = {"title": "Reviewed chart integration", "artist": "QA", "levels": {"5": "13.8"}, "bytes": len(payload),
+                 "archiveSha256": hashlib.sha256(payload).hexdigest(), "chartSha256": chart_hash, "musicSha256": music_hash,
+                 "filename": "single chart.zip", "note": "Review metadata only"}
+        rejected(401, review_api, body=draft, authorized=False)
+        rejected(415, review_api, body=payload, authorization=pending_token)
+        before_review = set((state / "pc" / "uploads").glob("*.zip"))
+        reviews = [json.loads(call(review_api, draft, authorization=pending_token)[2])["request"] for _ in range(10)]
+        rejected(429, review_api, body=draft, authorization=pending_token)
+        assert len(json.loads(call(review_api, authorization=pending_token)[2])["requests"]) == 10
+        assert json.loads(call(review_api, authorization=token)[2])["requests"] == []
+        pending_id = reviews[0]["id"]
+        package = f"{review_api}/{pending_id}/package"
+        assert set((state / "pc" / "uploads").glob("*.zip")) == before_review
+        rejected(409, package, body=payload, authorization=pending_token)
+        rejected(404, package, body=payload, authorization=token)
+        decision = json.loads(call(f"{review_admin}/{pending_id}", {"action": "approve"}, method="PATCH",
+                                   authorization=admin_token)[2])["request"]
+        assert decision["status"] == "approved" and decision["source"] is None
+        assert set((state / "pc" / "uploads").glob("*.zip")) == before_review
+        call(review_api, draft, authorization=pending_token)
+        wrong = payload[:-1] + bytes([payload[-1] ^ 1])
+        rejected(400, package, body=wrong, authorization=pending_token)
+        published = json.loads(call(package, body=payload, authorization=pending_token)[2])["request"]
+        assert published["status"] == "published" and published["source"] == "pc"
+        assert call(f"{catalog}/{published['chartId']}/download?source=pc")[2] == payload
+        rejected(409, package, body=payload, authorization=pending_token)
+        rejected(403, catalog, authorization=pending_token)
+        from urllib.parse import quote
+        user_path = admin + "/" + quote(new_account["username"])
+        call(user_path, {"status": "active", "download": True}, method="PATCH", authorization=admin_token)
+        assert call(f"{catalog}/{published['chartId']}/download?source=pc", authorization=pending_token)[2] == payload
+        rejected(403, catalog, body=payload, authorization=pending_token)
+        call(user_path, {"status": "disabled"}, method="PATCH", authorization=admin_token)
+        rejected(401, catalog, authorization=pending_token)
+        call("/api/admin/registration", {"open": False}, method="PATCH", authorization=admin_token)
+        rejected(403, "/api/accounts/register", authorized=False,
+                 body={"username": "closed-test", "password": "valid test password"})
+
+        before_offline = catalog_revision()
+        stop(pc)
+        rejected(503, revision_path + "?source=pc")
+        assert catalog_revision() != before_offline and catalog_revision("?source=server") == initial_server
+        body = fixture("ECS fallback integration")
+        code, headers, payload = call(catalog, body=body)
+        assert code == 201 and headers["X-Chart-Storage"] == "server"
+        server_id = json.loads(payload)["id"]
+        assert (state / "server" / "uploads" / (server_id + ".zip")).read_bytes() == body
+        assert call(f"{catalog}/{server_id}/download?source=server")[2] == body
+        wait_for_events(state / "activity-pending.sqlite3", lambda events:
+                        any(row["event"] == "completed" and row.get("chartId") == server_id for row in events))
+        _, headers, image = call(f"{catalog}/{server_id}/thumbnail?source=server")
+        assert headers["Content-Type"] == "image/webp" and image[8:12] == b"WEBP"
+        _, _, payload = call(catalog, body=fixture("ECS chart without cover", cover=False))
+        no_cover_id = json.loads(payload)["id"]
+        try:
+            call(f"{catalog}/{no_cover_id}/thumbnail?source=server")
+            raise AssertionError("A chart with no cover returned a thumbnail")
+        except HTTPError as error:
+            assert error.code == 404
+        print("Repacked chart/music duplicate preflight, direct upload, room reuse, thumbnails, filters and fallback: OK")
+        stop(gateway)
+        spawn(["node", "gateway.mjs"])
+        store("pc", pc_port)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                account_state = json.loads(call(admin, authorization=admin_token)[2])
+                break
+            except URLError:
+                time.sleep(0.2)
+        else:
+            raise AssertionError("The restart did not complete")
+        assert not account_state["registrationOpen"] and {row["username"] for row in account_state["accounts"]} == {
+            "catalog-user", "upload-only", new_account["username"]}
+        assert call(catalog, authorization=token)[0] == 200
+        wait_for_events(activity_path, lambda events:
+                        any(row["event"] == "completed" and row.get("chartId") == server_id for row in events))
+        print("Room and download logs, offline buffering and delivery after restart: OK")
+        assert any(item["status"] == "published" for item in json.loads(call(review_admin, authorization=admin_token)[2])["requests"])
+        print("Login, isolated privileges, registration controls, metadata-only review, 10-request cap and restart persistence: OK")
+    finally:
+        for process in reversed(processes):
+            stop(process)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp:
+        run(temp)
