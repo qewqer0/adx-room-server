@@ -1,0 +1,6 @@
+**/.wrangler/
+**/.dev.vars*
+**/*.private.json*
+**/*.secrets.json
+**/.env*
+dist/

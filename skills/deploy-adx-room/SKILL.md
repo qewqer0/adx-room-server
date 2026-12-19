@@ -1,9 +1,20 @@
 ---
 name: deploy-adx-room
-description: 在用户指定的 Linux 服务器上搭建、更新和验证 ADX Room Server 联机房间与谱库。用于设置域名、HTTPS 与 WebSocket、账号管理，或选配 Windows 电脑存谱和离线回退。客户端 APK 构建另行处理。
+description: 在 Cloudflare 或用户指定的 Linux 服务器上搭建、更新和验证 ADX Room Server 联机房间与谱库。用于设置域名、HTTPS 与 WebSocket、账号管理，或选配 Windows 电脑存谱和离线回退。客户端 APK 构建另行处理。
 ---
 
 # 搭建 ADX 房间和谱库
+
+先按用户选择的部署方式执行。Cloudflare 可以单独提供房间，无需先准备 Linux 主机。两台分别部署的服务拥有独立房间。可选共用谱库不会同步房号、玩家、投票或聊天。
+
+## Cloudflare 免费额度方案
+
+1. 如果用户选择 Cloudflare，从本技能所在仓库的根目录打开 cloudflare/README.md。单独安装技能时先按下方第一步取得完整公开仓库。核实 Node 24、账号、现有项目、R2 私有桶和计划额度。说明可能较慢、开通 R2 所需的操作和超额风险。由用户本人处理授权、付款和套餐选择。
+2. 运行文档中的测试及发布预演。新建时使用独立的名称和桶。升级时保留已有 Durable Objects 类、迁移历史与桶，先记录退回版本。只在用户指定的账号发布。仅在确实需要时添加 Pages 入口。不要将私有配置放进 public 目录。
+3. 先验证独立房间。检查 HTTPS、房间列表、双人临时密码房、WebSocket 和退出。按需要验证提名、放弃投票和传谱。只在用户希望使用电脑时接入单曲匹配，只在用户已有完整自建谱库并明确需要时接入账号服务。管理入口和密钥不对外共享。
+4. 交付生产地址、可选功能、个人电脑离线时的行为、已做的测试、额度和回退方法。完成这个分支后不需要配置下方 Linux 服务。
+
+## Linux 云服务器方案
 
 1. 若本文件位于项目检出目录的 `skills/deploy-adx-room`，使用上两级目录的源码。技能单独安装时，先在独立目录克隆 `https://github.com/qewqer0/adx-room-server.git`。在根目录读取 `deploy/README.md`，记录所用提交。不要把技能目录本身当作完整服务端。
 2. 确认用户指定的主机、SSH 登录方式、域名和安装范围。仅在用户授权的机器操作。缺少域名或服务器时可以先做本地验证并报告缺项。选机可参考[阿里云 ECS 99 元/年活动](https://www.aliyun.com/activity/ecs/99program)，2 核 2 GB、3 Mbps、40 GB，价格和资格以购买页为准。不要自行购买、开通收费项目或变更 DNS。

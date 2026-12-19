@@ -1,0 +1,6 @@
+{
+  "name": "adx-room-gateway",
+  "pages_build_output_dir": "public",
+  "compatibility_date": "2026-12-07",
+  "services": [{ "binding": "ROOM_SERVICE", "service": "adx-rooms" }]
+}

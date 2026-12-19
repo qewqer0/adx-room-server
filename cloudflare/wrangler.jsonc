@@ -1,0 +1,24 @@
+{
+  "name": "adx-rooms",
+  "main": "index.ts",
+  "compatibility_date": "2026-12-07",
+  "workers_dev": true,
+  "durable_objects": { "bindings": [
+    { "name": "ROOMS", "class_name": "GameRoom" },
+    { "name": "DIRECTORY", "class_name": "RoomDirectory" },
+    { "name": "LIBRARY_LINK", "class_name": "LibraryLink" }
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["GameRoom", "RoomDirectory"] },
+    { "tag": "v2", "new_sqlite_classes": ["LibraryLink"] }
+  ],
+  "r2_buckets": [{ "binding": "CHARTS", "bucket_name": "adx-room-charts" }],
+  "vars": {
+    "MAX_PLAYERS": "4", "MAX_PACKAGE_BYTES": "25165824", "MAX_ROOM_CHARTS": "30",
+    "MAX_STORAGE_BYTES": "8000000000", "MAX_UPLOADS_PER_DAY": "300",
+    "MAX_UPLOAD_BYTES_PER_DAY": "1000000000", "MAX_DOWNLOADS_PER_DAY": "5000",
+    "MAX_ROOMS_PER_DAY": "500", "MAX_ACTIVE_ROOMS": "100", "CHART_TTL_SECONDS": "86400",
+    "ALLOW_UPLOADS": "true", "ALLOW_CREATE": "true"
+  },
+  "observability": { "enabled": false }
+}

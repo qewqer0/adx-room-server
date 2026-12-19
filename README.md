@@ -4,6 +4,14 @@
 
 [让 AI 搭建](skills/deploy-adx-room/SKILL.md) · [手动部署](deploy/README.md) · [电脑存谱](deploy/PC.md) · [联机协议](PROTOCOL.md) · [配套客户端构建工具](https://github.com/qewqer0/adx-room-clients)
 
+## 用 Cloudflare 免费额度先玩一局
+
+只需联机房间时，可以直接用 [Cloudflare 部署指南](cloudflare/README.md)。不需要先买云主机或域名。需要开通 R2 并使用私有 Standard 桶。跨境线路可能较慢，超额可能产生费用。要稳定提供账号、网页和完整谱库时，可以选择下方自建方案。
+
+> 请按仓库的 cloudflare/README.md 帮我用 Cloudflare 免费额度部署独立房间。新建前核对项目和私有 R2 桶，用现有登录，不要向我索取令牌。先在本机测试和预演，遇到付款、权限或旧资源冲突先告诉我。最后给我两端要填的 HTTPS 根地址，并验证双人同房、传谱与退房。
+
+两台服务器的房号相互独立。两位玩家选同一服务即可跨客户端联机。可选的电脑直连只按内容指纹提供单曲，支持电脑离线时由房主正常传谱。
+
 ## 让 AI 搭建
 
 将下面这段话发给有终端操作能力的 AI，换成你自己的域名和 SSH 配置名称。也可以用支持 GitHub 子目录安装的工具安装 `skills/deploy-adx-room`。

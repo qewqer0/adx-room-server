@@ -887,6 +887,15 @@ def main():
         server.catalog, server.secret = catalog, secret
         server.incoming = threading.BoundedSemaphore(1)
         threading.Thread(target=catalog.scan_loop, daemon=True).start()
+        if args.root and args.secret_file:
+            match_config = args.secret_file.with_name("chart-match.json")
+            if match_config.is_file():
+                try:
+                    from cloudflare.pc_link import start as start_matches
+                    start_matches(catalog, match_config)
+                except (ImportError, OSError):
+                    # Local storage and the existing tunnel remain independent of this optional connector.
+                    pass
         server.serve_forever()
 
 

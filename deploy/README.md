@@ -1,5 +1,7 @@
 # 在一台 Linux 主机上部署
 
+用 Cloudflare 免费额度部署独立房间时，请先看[另一种开服方法](../cloudflare/README.md)。以下步骤仅适用于自建 Linux 服务。
+
 下面以 systemd、Node.js 24、Python 3.11、Git、npm 和 Caddy 2 为例。安装前核实系统架构和软件来源，确认 `/usr/bin` 或 `/usr/local/bin` 中的 `node`、`python3` 可用。默认服务器存谱，无需第三方存储。安装后可以[接入 Windows 电脑](PC.md)。
 
 ## 1. 检查主机
