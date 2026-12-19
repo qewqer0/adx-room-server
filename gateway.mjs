@@ -163,6 +163,10 @@ function requireAdmin(req) {
 function countAccountAttempt(req, path, limit, windowMs = 60_000) {
   const key = `${path}:${clientAddress(req)}`;
   const now = Date.now();
+  countSubjectAttempt(key, limit, windowMs, now);
+}
+
+function countSubjectAttempt(key, limit, windowMs = 60_000, now = Date.now()) {
   const previous = authUsage.get(key);
   if (!previous || now >= previous.until) {
     if (authUsage.size >= 8192 && !previous) throw new AccountError(429, "请稍后重试。");
@@ -198,6 +202,14 @@ async function accountRoutes(req, res, path) {
     countAccountAttempt(req, path, 15);
     const result = await accounts.login(await accountInput(req));
     return json(res, 200, result, { "set-cookie": sessionCookie(result.token, secureCookies) });
+  }
+  if (req.method === "POST" && path === "/api/accounts/change-password") {
+    countAccountAttempt(req, path, 30);
+    const account = accounts.session(token);
+    if (!account) throw new AccountError(401, "请先登录谱库账号。");
+    countSubjectAttempt("password-per-account:" + account.username, 6);
+    await accounts.changePassword(token, await accountInput(req));
+    return json(res, 200, { ok: true }, { "set-cookie": sessionCookie(null, Boolean(tls)) });
   }
   if (req.method === "POST" && path === "/api/accounts/logout") {
     accounts.logout(token);
@@ -414,9 +426,10 @@ async function readBounded(stream, limit) {
   return Buffer.concat(chunks, size);
 }
 
-async function roomLibraryPackage(digest) {
-  const signal = AbortSignal.timeout(7500);
-  for (const source of ["server", "pc"]) {
+async function roomLibraryPackage(digest, preferred) {
+  const knownSource = preferred === "pc" || preferred === "server";
+  const signal = AbortSignal.timeout(knownSource ? 90000 : 7500);
+  for (const source of knownSource ? [preferred] : ["server", "pc"]) {
     try {
       const response = await fetch(`http://${loopback}:${providerPort(source)}/room-package/${digest}`, {
         headers: { "x-storage-secret": providerSecret(source) }, signal,
@@ -447,7 +460,7 @@ async function bridgeRoomPackage(req, res, digest) {
   if (activeRoomUploads >= 3) return json(res, 429, { error: "Busy" });
   activeRoomUploads++;
   try {
-    const bytes = await roomLibraryPackage(digest);
+    const bytes = await roomLibraryPackage(digest, req.headers["x-adx-library-pick"]);
     if (!bytes) return json(res, 404, { error: "Unavailable" });
     res.writeHead(200, { "content-type": "application/zip", "content-length": bytes.length,
       "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
@@ -469,12 +482,12 @@ async function checkRoomChart(req, res, path) {
   const check = JSON.parse((await readBounded(response, 65536)).toString("utf8"));
   if (check.exists !== false || storageSecret.length < 32 || activeRoomUploads >= 3) return json(res, 200, check);
 
-  const { chartHash, difficulty, round } = JSON.parse(body.toString("utf8"));
+  const { chartHash, difficulty, round, librarySource } = JSON.parse(body.toString("utf8"));
   const slot = String(difficulty);
   if (!isDigest(chartHash) || !/^[1-7]$/.test(slot)) return json(res, 200, check);
   activeRoomUploads++;
   try {
-    const bytes = await roomLibraryPackage(chartHash);
+    const bytes = await roomLibraryPackage(chartHash, librarySource);
     if (!bytes) return json(res, 200, check);
     const selected = await forward(path.replace(/\/check$/, "/upload"), bytes, {
       "content-type": "application/zip", "x-chart-difficulty": slot, "x-chart-content": chartHash,
@@ -604,7 +617,7 @@ async function library(req, res, url) {
   if (!account) return json(res, 401, { error: "请先登录谱库账号。" });
   if (account.status !== "active") return json(res, 403, { error: "此账号尚未通过谱库审批。" });
   const confirm = /^\/api\/library\/charts\/download-receipt\/([a-f0-9-]{36})$/.exec(url.pathname);
-  const downloadZip = confirm || /\/(?:download|transfer)$/.test(url.pathname);
+  const downloadZip = confirm || /\/(?:download|transfer|identity)$/.test(url.pathname);
   const allowed = downloadZip ? account.download : req.method === "POST" ? account.upload : account.download || account.upload;
   if (!allowed) return json(res, 403, { error: "此账号没有执行该操作的权限。" });
   const selected = url.searchParams.get("source") ?? "all";
@@ -638,6 +651,18 @@ async function library(req, res, url) {
   if (finish && req.method === "POST" && oss.origin) {
     const { source, chart } = await oss.finishUpload(account.username, finish[1], saveOssUpload);
     return json(res, chart.reused ? 200 : 201, chart, { "x-chart-storage": source });
+  }
+  const identity = /^\/api\/library\/charts\/([a-f0-9]{64})\/identity$/.exec(url.pathname);
+  if (identity && req.method === "GET") {
+    if (selected === "all") return json(res, 400, { error: "Select a chart source" });
+    const meta = await storageJson(selected, "/charts/" + identity[1] + "/identity", {}, 20000);
+    if (meta.id !== identity[1] || !isDigest(meta.chartSha256) || !isDigest(meta.musicSha256) ||
+        !Number.isSafeInteger(meta.chartBytes) || meta.chartBytes <= 0 || !Number.isSafeInteger(meta.musicBytes) ||
+        meta.musicBytes <= 0 || meta.roomHash !== null && !isDigest(meta.roomHash)) {
+      throw new AccountError(502, "谱面指纹无效，请刷新谱库。");
+    }
+    const { id, chartSha256, musicSha256, chartBytes, musicBytes, roomHash } = meta;
+    return json(res, 200, { id, source: selected, chartSha256, musicSha256, chartBytes, musicBytes, roomHash });
   }
   const transfer = /^\/api\/library\/charts\/([a-f0-9]{64})\/transfer$/.exec(url.pathname);
   if (transfer && req.method === "GET" && selected !== "all") {

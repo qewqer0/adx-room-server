@@ -16,6 +16,7 @@ import threading
 import time
 import zlib
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from http.client import HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path, PurePosixPath
@@ -293,6 +294,8 @@ class Catalog:
         self.uploads.mkdir(parents=True, exist_ok=True)
         self.db = data / "catalog.sqlite3"
         self.write_lock = threading.Lock()
+        # A cold identity lookup can open a large nested ZIP. Bound memory independently of uploads.
+        self.identity_lock = threading.Lock()
         self.scanning = True
         with self.connect() as db:
             db.execute("PRAGMA journal_mode = WAL")
@@ -435,6 +438,43 @@ class Catalog:
         db.execute("""INSERT OR REPLACE INTO fingerprints(id,raw,bare,with_cover,chart_sha,music_sha,version)
             VALUES (?,?,?,?,?,?,?)""", (chart_id, hashlib.sha256(raw).hexdigest(), room_digest(bare), room_digest(covered),
             *fingerprints, FINGERPRINT_VERSION))
+
+    def identity(self, chart_id):
+        """Return only file digests and lengths. Neither a path nor the package leaves the provider."""
+        with self.connect() as db:
+            row = db.execute("SELECT path,member,size FROM charts WHERE id=?", (chart_id,)).fetchone()
+        if not row:
+            raise FileNotFoundError()
+        path, member, size = row
+        state = Path(path).stat()
+        with self.identity_lock:
+            return self._identity(chart_id, path, member, size, state.st_size, state.st_mtime_ns)
+
+    @lru_cache(maxsize=4096)
+    def _identity(self, chart_id, path, member, size, outer_size, modified):
+        # A path-based catalog ID can survive replacement of its volume. Cache by volume revision too.
+        raw = package_bytes(Path(path), member, size, MAX_MEMBER)
+        with ZipFile(io.BytesIO(raw)) as archive:
+            main = main_zip_entries(archive)
+            if main is None:
+                raise ValueError("No unique chart and music pair")
+            chart_size, music_size = main[0].file_size, main[1].file_size
+        bare, covered = room_files(raw) if size <= MAX_UPLOAD else ({}, {})
+        pair = content_pair(raw, bare)
+        state = Path(path).stat()
+        if (state.st_size, state.st_mtime_ns) != (outer_size, modified):
+            raise FileNotFoundError()
+        # On a fresh scan the background indexer may not yet have reached this song.
+        with self.connect() as db:
+            current = db.execute("SELECT path,member,size FROM charts WHERE id=?", (chart_id,)).fetchone()
+            if current != (path, member, size):
+                raise FileNotFoundError()
+            row = db.execute("SELECT chart_sha,music_sha,bare,with_cover,version FROM fingerprints WHERE id=?",
+                             (chart_id,)).fetchone()
+            if row != (*pair, room_digest(bare), room_digest(covered), FINGERPRINT_VERSION):
+                self.remember(db, chart_id, raw, bare, covered, pair)
+        return {"id": chart_id, "chartSha256": pair[0], "musicSha256": pair[1],
+                "chartBytes": chart_size, "musicBytes": music_size, "roomHash": room_digest(covered or bare)}
 
     def find_package(self, digest, size):
         if not ID_PATTERN.fullmatch(digest) or not 0 < size <= MAX_UPLOAD:
@@ -679,6 +719,12 @@ class Handler(BaseHTTPRequestHandler):
                 if data is None:
                     return self.json({"error": "No identical room package in this library"}, 404)
                 return self.send_zip(io.BytesIO(data), "chart.zip", len(data))
+            match = re.fullmatch(r"/charts/([a-f0-9]{64})/identity", url.path)
+            if match:
+                try:
+                    return self.json(self.server.catalog.identity(match[1]))
+                except (BadZipFile, KeyError, NotImplementedError, RuntimeError, zlib.error):
+                    return self.json({"error": "Archive unavailable"}, 422)
             match = re.fullmatch(r"/charts/([a-f0-9]{64})/thumbnail", url.path)
             if match:
                 return self.thumbnail(match[1])

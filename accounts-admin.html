@@ -32,6 +32,7 @@
   </section>
   <section>
     <h2>帐号与权限</h2>
+    <p>找回密码时请先核实玩家身份。填写临时密码并保存后，旧登录会失效。请私下交给本人，并提醒玩家登录谱库后点“修改密码”。</p>
     <details><summary>创建账号</summary>
       <form id="create-account">
         <label>账号<input name="username" maxlength="64" required></label>
@@ -115,7 +116,7 @@
       password.maxLength = 256;
       password.autocomplete = 'new-password';
       const button = element('button', '保存');
-      form.append(labeled('重置密码（可选）', password), button);
+      form.append(labeled('重置为临时密码（可选）', password), button);
       form.addEventListener('submit', async event => {
         event.preventDefault();
         button.disabled = true;

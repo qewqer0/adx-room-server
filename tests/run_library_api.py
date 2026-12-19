@@ -89,8 +89,10 @@ def run(root):
         else:
             raise AssertionError(f"Expected HTTP {status} at {path}")
 
+    first_pass = secrets.token_hex(12)
+
     def login(name):
-        _, headers, body = call("/api/accounts/login", {"username": name, "password": "integration test password"}, authorized=False)
+        _, headers, body = call("/api/accounts/login", {"username": name, "password": first_pass}, authorized=False)
         assert "HttpOnly" in headers["Set-Cookie"] and "SameSite=Strict" in headers["Set-Cookie"]
         return json.loads(body)
 
@@ -140,7 +142,7 @@ def run(root):
         rejected(416, apk_path, authorized=False, byte_range="bytes=99-")
         rejected(404, "/downloads/astrodx-2.2.0.0023-lan.99.apk", authorized=False)
 
-        call(admin, {"username": "catalog-user", "password": "integration test password", "download": True, "upload": True},
+        call(admin, {"username": "catalog-user", "password": first_pass, "download": True, "upload": True},
              authorization=admin_token)
         token = login("catalog-user")["token"]
         deadline = time.monotonic() + 10
@@ -184,6 +186,19 @@ def run(root):
         pair_query = f"{catalog}/duplicates?chartSha256={chart_sha}&musicSha256={music_sha}"
         matched = json.loads(call(pair_query)[2])["chart"]
         assert matched["source"] == "pc" and matched["id"] == duplicate["id"]
+        info_path = f"{catalog}/{matched['id']}/identity?source=pc"
+        rejected(401, info_path, authorized=False)
+        rejected(400, info_path.replace("source=pc", "source=all"))
+        rejected(404, info_path.replace("source=pc", "source=server"))
+        code, _, data = call(info_path)
+        assert code == 200 and len(data) < 512
+        bare, covered = room_files(resident)
+        identity = json.loads(data)
+        assert identity == {"id": matched["id"], "source": "pc", "chartSha256": chart_sha,
+                            "musicSha256": music_sha, "roomHash": room_digest(covered or bare),
+                            "chartBytes": len(bare["maidata.txt"]),
+                            "musicBytes": next(len(v) for k, v in bare.items() if k.startswith("track."))}
+        assert call(info_path)[2] == data
         status, _, same = call(catalog, body=rewrapped)
         assert status == 200 and json.loads(same)["reused"] and not list((state / "pc" / "uploads").glob("*.zip"))
         assert catalog_revision() == initial_all
@@ -204,7 +219,7 @@ def run(root):
             status, meta, reused_chart = call(bridge, authorized=False, room_key=room_read)
             assert status == 200 and meta["Cache-Control"] == "private, no-store"
             assert room_digest(room_files(reused_chart)[1]) == chart_hash
-            check = json.dumps({"chartHash": chart_hash, "difficulty": 5}).encode()
+            check = json.dumps({"chartHash": identity["roomHash"], "difficulty": 5, "librarySource": "pc"}).encode()
             selection = json.loads(call(path + "/check", body=check, player=player)[2])
             assert selection["song"]["chartHash"] == chart_hash and selection["chartId"].endswith(":5")
             assert call(path + "/package", player=player, package_id=selection["song"]["id"])[2].startswith(b"PK")
@@ -250,9 +265,11 @@ def run(root):
         assert json.loads(call(f"{catalog}/upload-transfer", {"bytes": len(body), "sha256": pc_id})[2]) == {"mode": "proxy"}
         rejected(401, "/api/admin/library/oss-cache", body={"source": "pc", "id": pc_id})
         rejected(503, "/api/admin/library/oss-cache", body={"source": "pc", "id": pc_id}, authorization=admin_token)
-        call(admin, {"username": "upload-only", "password": "integration test password", "upload": True},
+        call(admin, {"username": "upload-only", "password": first_pass, "upload": True},
              authorization=admin_token)
-        rejected(403, transfer, authorization=login("upload-only")["token"])
+        uploader = login("upload-only")["token"]
+        rejected(403, transfer, authorization=uploader)
+        rejected(403, info_path, authorization=uploader)
         filtered = json.loads(call(catalog + "?source=pc&level=13%2B&q=PC%20upload")[2])["sources"][0]
         assert filtered["total"] == 1 and filtered["items"][0]["id"] == pc_id and filtered["items"][0]["hasCover"]
         cover_path = f"{catalog}/{pc_id}/thumbnail?source=pc"
@@ -273,7 +290,7 @@ def run(root):
 
         review_api = "/api/accounts/upload-requests"
         review_admin = "/api/admin/upload-requests"
-        new_account = {"username": "审谱用户", "password": "integration test password"}
+        new_account = {"username": "审谱用户", "password": first_pass}
         call("/api/accounts/register", new_account, authorized=False)
         pending = login(new_account["username"])
         assert pending["account"]["status"] == "pending"
@@ -361,6 +378,35 @@ def run(root):
         print("Room and download logs, offline buffering and delivery after restart: OK")
         assert any(item["status"] == "published" for item in json.loads(call(review_admin, authorization=admin_token)[2])["requests"])
         print("Login, isolated privileges, registration controls, metadata-only review, 10-request cap and restart persistence: OK")
+
+        # A reset is performed by an administrator only. A signed-in player must then
+        # supply that temporary password and choose a different password themselves.
+        change = "/api/accounts/change-password"
+        signin = "/api/accounts/login"
+        who = "catalog-user"
+        tmp_password, chosen = secrets.token_hex(12), secrets.token_hex(12)
+        reset = {"password": tmp_password}
+        call(admin + "/" + who, reset, method="PATCH", authorization=admin_token)
+        for_session = {"currentPassword": tmp_password, "newPassword": chosen}
+        rejected(401, change, body=for_session, authorized=False)
+        rejected(401, change, body=for_session, authorization=token)
+        rejected(401, signin, body={"username": who, "password": first_pass}, authorized=False)
+        def start_session(password):
+            return json.loads(call(signin, {"username": who, "password": password}, authorized=False)[2])
+        first, other = start_session(tmp_password), start_session(tmp_password)
+        bearer1, bearer2 = first["token"], other["token"]
+        rejected(403, change, body={**for_session, "currentPassword": secrets.token_hex(12)}, authorization=bearer1)
+        for invalid in (tmp_password, "short", "中" * 86):
+            rejected(400, change, body={**for_session, "newPassword": invalid}, authorization=bearer1)
+        assert call(catalog, authorization=bearer2)[0] == 200
+        ok, headers, content = call(change, for_session, authorized=False, cookie="adx_session=" + bearer1)
+        assert ok == 200 and json.loads(content) == {"ok": True} and "Max-Age=0" in headers["Set-Cookie"]
+        for old in (bearer1, bearer2):
+            assert json.loads(call("/api/accounts/me", authorization=old)[2])["account"] is None
+        rejected(401, signin, body={"username": who, "password": tmp_password}, authorized=False)
+        renewed = start_session(chosen)
+        assert renewed["account"] == first["account"] and call(catalog, authorization=renewed["token"])[0] == 200
+        print("Admin reset, self-service change, invalid input, old session revocation and preserved permissions: OK")
     finally:
         for process in reversed(processes):
             stop(process)

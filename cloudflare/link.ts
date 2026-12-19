@@ -45,9 +45,12 @@ export async function attach(request: Request, env: Env) {
 }
 
 // No account, chart list, user token or user-supplied path is sent to the computer.
-export function requestMatch(env: Env, hash: string) {
+export function requestMatch(env: Env, origin: string, hash: string, fullTransfer = false) {
   if (!pcLinked(env) || !isHash(hash)) throw new HttpError(404, "Unavailable");
-  return stub(env, true).fetch("https://link.invalid/api/bridge/room-package/" + hash);
+  // The durable object consumes only this path. It never forwards the Worker origin or request headers.
+  const path = new URL("/api/bridge/room-package/" + hash, origin);
+  return stub(env, true).fetch(path.href,
+    fullTransfer ? { headers: { "X-ADX-Library-Pick": "1" } } : undefined);
 }
 
 export function requestLibrary(env: Env, origin: string, path: string, init: RequestInit) {
@@ -113,7 +116,12 @@ export class LibraryLink {
     try { bytes = max && request.body ? await readBytes(request.body, max) : new Uint8Array(0); }
     finally { this.reading--; }
     const id = this.serial = this.serial % 0x7fffffff + 1;
-    const timeout = roomMatch(path) ? 4100 : max > 8192 || u.pathname.endsWith("/download") ? 110000 : 25000;
+    // A user-selected chart may take tens of seconds over an uplink. Keep ordinary probes short.
+    const selection = request.headers.get("X-ADX-Library-Pick");
+    const viaLibrary = !pc && (selection === "pc" || selection === "server");
+    if (roomMatch(path) && viaLibrary) headers["x-adx-library-pick"] = selection;
+    const timeout = roomMatch(path) ? (viaLibrary || (pc && selection === "1") ? 100000 : 4100)
+      : max > 8192 || u.pathname.endsWith("/download") ? 110000 : 25000;
     return new Promise<Response>(done => {
       const timer = setTimeout(() => this.finish(id, unavailable()), timeout);
       this.jobs.set(id, { done, socket, timer, length: -1, offset: 0, status: 0 });

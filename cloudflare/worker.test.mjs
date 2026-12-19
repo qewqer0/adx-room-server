@@ -15,10 +15,10 @@ const address = "https://library.example.org";
 const origin = "https://room.example.org";
 const sha = value => createHash("sha256").update(value).digest("hex");
 const key = randomBytes(32).toString("hex");
-function fixture() {
+function fixture(fill = 7) {
   const files = {
     "maidata.txt": Buffer.from("&title=Worker Test\n&artist=Fixture\n&lv_1=3\n&inote_1=(120){4}1,2,3,4,E\n"),
-    "track.wav": Buffer.alloc(120000, 7)
+    "track.wav": Buffer.alloc(120000, fill)
   };
   const data = zipSync(files);
   const hash = sha(Object.keys(files).sort().map(n => [n, files[n].length, sha(files[n])].join("\t") + "\n").join(""));
@@ -76,6 +76,14 @@ test("allowlisted account and library traffic, no admin, no credentials on redir
   assert.equal(seen[2].size, 9200);
   assert.equal((await send("/api/library/charts?redirect=true")).status, 502);
   assert.equal(seen.length, 4);
+  assert.equal((await send("/api/accounts/change-password")).status, 404);
+  const update = post({ currentPassword: randomBytes(16).toString("hex"), newPassword: randomBytes(16).toString("hex") });
+  const result = await send("/api/accounts/change-password", {
+    ...update, headers: { ...update.headers, authorization: seen[0].headers.authorization }
+  });
+  assert.equal(result.status, 200);
+  assert.equal(seen[4].url, address + "/api/accounts/change-password");
+  assert.equal(seen[4].headers.authorization, "Bearer " + requestKey);
 });
 test("only an authorised room publisher can trigger a PC lookup, then R2 hits avoid the PC", async t => {
   const sample = fixture();
@@ -114,6 +122,10 @@ test("connector accepts only explicit library operations, never rooms, files, ad
   const out = [];
   const receiver = librarySession(v => { if (typeof v === "string") out.push(JSON.parse(v)); },
     address, key, new AbortController().signal, () => assert.fail("Forbidden request reached origin."));
+  const meta = "/api/library/charts/" + "c".repeat(64) + "/identity?source=pc";
+  assert.equal(validRequest("GET",meta),true);
+  assert.equal(validRequest("POST",meta),false);
+  assert.equal(validRequest("GET",meta.replace("/identity","/credentials")),false);
   const cmd = { id: 1, method: "POST", path: "/api/library/charts", length: zipLimit+1 };
   await receiver(JSON.stringify(cmd));
   await receiver(JSON.stringify({ ...cmd, path: "/api/admin/accounts", length: 0 }));
@@ -123,6 +135,7 @@ test("authenticated outbound library connection, account cookies, bounded ZIP, a
   const linkSecret = randomBytes(32).toString("hex");
   const login = randomBytes(32).toString("hex");
   const source = fixture();
+  const selected = fixture(8);
   const large = randomBytes(1200200);
   const calls = [];
   const send = await runtime(t, { LIBRARY_ORIGIN: address, ROOM_READ_KEY: key, LIBRARY_LINK_KEY: linkSecret },
@@ -140,7 +153,7 @@ test("authenticated outbound library connection, account cookies, bounded ZIP, a
   const receive = librarySession(x=>socket.send(x),address,key,ctrl.signal,async (url, init)=>{
     calls.push({url:url.href,headers:Object.fromEntries(init.headers),body:init.body});
     const suffix=url.pathname;
-    if(suffix.startsWith("/api/bridge/"))return new globalThis.Response(source.data);
+    if(suffix.startsWith("/api/bridge/"))return new globalThis.Response(suffix.endsWith(selected.hash) ? selected.data : source.data);
     if(suffix==="/api/accounts/login")return globalThis.Response.json({ok:true},{headers:{"Set-Cookie":"adx_session="+login+"; Secure; HttpOnly"}});
     if(suffix==="/api/library/charts" && init.method==="POST")return new globalThis.Response(large,{headers:{"x-chart-storage":"pc"}});
     if(suffix==="/api/library/charts/revision")return new globalThis.Response("",{status:307,headers:{location:"https://other.example.org"}});
@@ -168,6 +181,14 @@ test("authenticated outbound library connection, account cookies, bounded ZIP, a
   assert.equal(calls.at(-1).headers["x-adx-room-read"],key);
   assert.equal(calls.at(-1).headers.authorization,undefined);
   assert.equal(calls.length,4);
+  assert.equal(calls.at(-1).headers["x-adx-library-pick"],undefined);
+  const other = await (await send("/api/create", post({name:"second"}))).json();
+  const pick = await send("/api/room/"+other.room.code+"/check",post({
+    chartHash:selected.hash,difficulty:1,librarySource:"server"
+  },other.token));
+  assert.equal(pick.headers.get("X-ADX-Reuse"),"library");
+  assert.equal(calls.at(-1).headers["x-adx-library-pick"],"server");
+  assert.equal(calls.at(-1).headers.authorization,undefined);
 });
 test("PC connector sees only a content hash, without account traffic or room identity", {timeout:20000}, async t => {
   const pcKey = randomBytes(32).toString("hex");
@@ -197,7 +218,7 @@ test("PC connector sees only a content hash, without account traffic or room ide
   assert.equal(messages,0);
   const created=await (await send("/api/create",post({name:"solo"}))).json();
   const endpoint="/api/room/"+created.room.code+"/check";
-  const req={chartHash:source.hash,difficulty:1};
+  const req={chartHash:source.hash,difficulty:1,librarySource:"pc"};
   assert.equal((await send(endpoint,post(req))).status,401);
   const result=await send(endpoint,post(req,created.token));
   assert.equal(result.headers.get("X-ADX-Reuse"),"pc");

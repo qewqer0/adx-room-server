@@ -55,7 +55,7 @@ async function forward(request: Request, url: URL, env: Env) {
   const response = new Response(upstream.body, upstream);
   response.headers.set("Cache-Control", "private, no-store");
   response.headers.delete("Server");
-  if (url.pathname !== "/api/accounts/login" && url.pathname !== "/api/accounts/logout") {
+  if (!["/api/accounts/login", "/api/accounts/logout", "/api/accounts/change-password"].includes(url.pathname)) {
     response.headers.delete("Set-Cookie");
   }
   return response;
@@ -72,14 +72,32 @@ async function lookup(request: Request, url: URL, env: Env) {
   if (checked.status !== 200 || !isHash(data.chartHash) || !/^[1-7]$/.test(String(data.difficulty))) return checked;
   if ((await checked.clone().json<{ exists?: boolean }>()).exists !== false) return checked;
   const origin = libraryOrigin(env);
-  const pc = pcLinked(env);
-  if (!pc && (!origin || origin === url.origin || !isHash(env.ROOM_READ_KEY))) return checked;
+  const fromLibrary = data.librarySource === "pc" || data.librarySource === "server";
+  const viaBridge = !!origin && origin !== url.origin && (linked(env) || isHash(env.ROOM_READ_KEY));
+  let pc = pcLinked(env) && data.librarySource !== "server";
+  if (!pc && !viaBridge) return checked;
   try {
-    const response = pc ? await requestMatch(env, data.chartHash) :
-      await requestLibrary(env, origin!, "/api/bridge/room-package/" + data.chartHash, {
-      headers: { "X-ADX-Room-Read": String(env.ROOM_READ_KEY), "Accept-Encoding": "identity" },
-      redirect: "manual", signal: AbortSignal.timeout(4250), cache: "no-store"
-    });
+    let response: Response | undefined;
+    if (pc) {
+      try {
+        response = await requestMatch(env, url.origin, data.chartHash, fromLibrary);
+      } catch {
+        // An explicitly selected chart can still be reached via the account gateway.
+      }
+      if (!response?.ok && fromLibrary && viaBridge) {
+        await response?.body?.cancel();
+        pc = false;
+      }
+    }
+    if (!pc) {
+      const headers = new Headers({ "Accept-Encoding": "identity" });
+      if (!linked(env)) headers.set("X-ADX-Room-Read", String(env.ROOM_READ_KEY));
+      if (fromLibrary) headers.set("X-ADX-Library-Pick", String(data.librarySource));
+      response = await requestLibrary(env, origin!, "/api/bridge/room-package/" + data.chartHash, {
+        headers, redirect: "manual", signal: AbortSignal.timeout(fromLibrary ? 100000 : 4250), cache: "no-store"
+      });
+    }
+    if (!response) return checked;
     const n = Number(response.headers.get("Content-Length"));
     const max = limit(env, "MAX_PACKAGE_BYTES", 25_165_824, 50_000_000);
     if (response.status !== 200 || !Number.isSafeInteger(n) || n < 1 || n > max) {
@@ -121,7 +139,7 @@ export default {
       }
       if ((url.pathname === linkRoute || url.pathname === matchRoute) && !url.search) return await attach(request, env);
       if (routed(request.method, url.pathname)) return await forward(request, url, env);
-      if (request.method === "POST" && /^\/api\/room\/\d{4}\/check$/.test(url.pathname) && (pcLinked(env) || isHash(env.ROOM_READ_KEY))) {
+      if (request.method === "POST" && /^\/api\/room\/\d{4}\/check$/.test(url.pathname) && (pcLinked(env) || linked(env) || isHash(env.ROOM_READ_KEY))) {
         return await lookup(request, url, env);
       }
       return await rooms.fetch(request, env);

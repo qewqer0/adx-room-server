@@ -153,6 +153,35 @@ export class Accounts {
     return row ? profile(row) : null;
   }
 
+  async changePassword(token, input) {
+    const expired = () => new AccountError(401, "请先登录谱库账号。");
+    if (!token || !tokenPattern.test(token)) throw expired();
+    const sessionDigest = hashToken(token);
+    const current = this.db.prepare(`SELECT a.* FROM account_sessions s JOIN accounts a ON a.id=s.account_id
+      WHERE s.digest=? AND s.expires_at>? AND a.status<>'disabled'`);
+    const row = current.get(sessionDigest, Date.now());
+    if (!row) throw expired();
+    const { currentPassword, newPassword } = input;
+    const incorrect = () => new AccountError(403, "当前密码不正确。");
+    if (typeof currentPassword !== "string" || Buffer.byteLength(currentPassword) > 256) throw incorrect();
+    const proof = await this.hash(currentPassword, Buffer.from(row.password_salt, "hex"));
+    if (!timingSafeEqual(proof, Buffer.from(row.password_hash, "hex"))) throw incorrect();
+    if (currentPassword === newPassword) throw new AccountError(400, "新密码不能与当前密码相同。");
+    const [salt, hash] = await this.passwordRecord(newPassword);
+    // Password hashing yields. Recheck the exact session and password version under the write lock.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const live = current.get(sessionDigest, Date.now());
+      if (!live || live.id !== row.id || live.password_hash !== row.password_hash) throw expired();
+      this.db.prepare("UPDATE accounts SET password_salt=?,password_hash=? WHERE id=?").run(salt, hash, row.id);
+      this.db.prepare("DELETE FROM account_sessions WHERE account_id=?").run(row.id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   logout(token) {
     if (token && tokenPattern.test(token)) this.db.prepare("DELETE FROM account_sessions WHERE digest=?").run(hashToken(token));
   }

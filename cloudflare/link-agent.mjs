@@ -53,6 +53,8 @@ export function librarySession(send, library, roomKey, parentSignal, run = fetch
       if (roomMatch(path)) {
         if (!validSecret(roomKey)) return await error(id, 404);
         headers.set("X-ADX-Room-Read", roomKey);
+        const selected = source?.["x-adx-library-pick"];
+        if (selected === "pc" || selected === "server") headers.set("X-ADX-Library-Pick", selected);
       } else {
         for (const name of requestNames) {
           const value = source?.[name];
@@ -63,7 +65,8 @@ export function librarySession(send, library, roomKey, parentSignal, run = fetch
         }
       }
       if (method === "POST") headers.set("Content-Length", String(data.length));
-      const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(roomMatch(path) ? 8400 : 100000)]);
+      const brief = roomMatch(path) && !headers.has("X-ADX-Library-Pick");
+      const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(brief ? 8400 : 100000)]);
       const upstream = await run(target, { method, headers, signal, redirect: "manual",
         body: method === "POST" ? data : undefined });
       if ((upstream.status >= 300 && upstream.status < 400) || Number(upstream.headers.get("content-length")) > zipLimit) {
@@ -72,7 +75,7 @@ export function librarySession(send, library, roomKey, parentSignal, run = fetch
       }
       const out = {};
       for (const name of responseNames) {
-        if (name === "set-cookie" && path !== "/api/accounts/login" && path !== "/api/accounts/logout") continue;
+        if (name === "set-cookie" && !["/api/accounts/login", "/api/accounts/logout", "/api/accounts/change-password"].includes(path)) continue;
         const value = upstream.headers.get(name);
         if (value && value.length < 4096) out[name] = value;
       }
