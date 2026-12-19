@@ -40,10 +40,12 @@ def run(root):
     token = None
     storage_secret = secrets.token_hex(32)
     pc_secret = secrets.token_hex(32)
+    room_read = secrets.token_hex(32)
     state = Path(root)
     env = dict(os.environ, ADX_PORT=str(gateway_port), ADX_HOST="127.0.0.1", ADX_STATE=str(state / "rooms"),
                ADX_PC_LIBRARY_PORT=str(pc_port), ADX_SERVER_LIBRARY_PORT=str(server_port), ADX_LIBRARY_TOKEN=legacy_token,
                ADX_ACCOUNT_ADMIN_TOKEN=admin_token, ADX_ACCOUNTS_DB=str(state / "accounts.sqlite3"),
+               ADX_ROOM_READ_KEY=room_read,
                ADX_PC_STORAGE_SECRET=pc_secret, ADX_STORAGE_SECRET=storage_secret, ADX_TLS_CERT="", ADX_TLS_KEY="", ADX_DOWNLOAD_BPS="0",
                ADX_OSS_BUCKET="", ADX_OSS_ROLE="", ADX_APK_DIR=str(state / "downloads"))
     processes = []
@@ -59,7 +61,7 @@ def run(root):
             process.wait(timeout=12)
 
     def call(path, body=None, authorized=True, player=None, method=None, authorization=None, cookie=None, package_id=None,
-             byte_range=None):
+             byte_range=None, room_key=None):
         bearer = authorization or (token if authorized else None)
         headers = {"Authorization": "Bearer " + bearer} if bearer else {}
         if isinstance(body, dict):
@@ -71,6 +73,8 @@ def run(root):
             headers = {"X-Player": player}
         if package_id is not None:
             headers["X-Chart-Package"] = package_id
+        if room_key:
+            headers["X-ADX-Room-Read"] = room_key
         if byte_range is not None:
             headers["Range"] = byte_range
         req = Request(f"http://127.0.0.1:{gateway_port}{path}", headers=headers, data=body, method=method)
@@ -191,6 +195,15 @@ def run(root):
         path = "/api/room/" + room_creation["room"]["code"]
         try:
             chart_hash = room_digest(room_files(resident)[1])
+            bridge = "/api/bridge/room-package/" + chart_hash
+            rejected(404, bridge, authorized=False)
+            rejected(404, bridge, room_key=storage_secret)
+            rejected(404, bridge, room_key=admin_token)
+            rejected(404, "/api/bridge/room-package/" + "0" * 64, room_key=room_read)
+            rejected(401, "/api/library/charts", authorized=False, room_key=room_read)
+            status, meta, reused_chart = call(bridge, authorized=False, room_key=room_read)
+            assert status == 200 and meta["Cache-Control"] == "private, no-store"
+            assert room_digest(room_files(reused_chart)[1]) == chart_hash
             check = json.dumps({"chartHash": chart_hash, "difficulty": 5}).encode()
             selection = json.loads(call(path + "/check", body=check, player=player)[2])
             assert selection["song"]["chartHash"] == chart_hash and selection["chartId"].endswith(":5")
@@ -224,6 +237,8 @@ def run(root):
 
         wait_for_events(activity_path, lambda events:
                         any(row["event"] == "room_created" and row["room"] == room_creation["room"]["code"] for row in events)
+                        and any(row["event"] == "completed" and row.get("file") == "library-package"
+                                and row.get("transport") == "room-bridge" for row in events)
                         and any(row["event"] == "completed" and row.get("file") == "package"
                                 and row["room"] == room_creation["room"]["code"] for row in events)
                         and any(row["event"] == "completed" and row.get("chartId") == pc_id

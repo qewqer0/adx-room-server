@@ -104,7 +104,7 @@ const fingerprintModule = readFileSync(new URL("./browser-fingerprint.mjs", impo
 
 const sensitive = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
   "trailer", "transfer-encoding", "upgrade", "host", "forwarded", "x-forwarded-for", "cf-connecting-ip",
-  "authorization", "cookie", "x-storage-secret", "x-adx-client-ip", "proxy-connection", "expect"]);
+  "authorization", "cookie", "x-storage-secret", "x-adx-room-read", "x-adx-client-ip", "proxy-connection", "expect"]);
 const usage = new Map();
 const authUsage = new Map();
 const coverCache = new Map();
@@ -433,6 +433,30 @@ async function roomLibraryPackage(digest) {
     }
   }
   return null;
+}
+
+// An optional sibling room service can reuse one exact chart by its content hash.
+// This key grants neither browse nor account access. Never accept it as an end-user token.
+async function bridgeRoomPackage(req, res, digest) {
+  const expected = process.env.ADX_ROOM_READ_KEY;
+  const supplied = req.headers["x-adx-room-read"];
+  if (!isDigest(expected) || !isDigest(supplied) ||
+      !timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(supplied, "hex"))) {
+    return json(res, 404, { error: "Unavailable" });
+  }
+  if (activeRoomUploads >= 3) return json(res, 429, { error: "Busy" });
+  activeRoomUploads++;
+  try {
+    const bytes = await roomLibraryPackage(digest);
+    if (!bytes) return json(res, 404, { error: "Unavailable" });
+    res.writeHead(200, { "content-type": "application/zip", "content-length": bytes.length,
+      "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
+    res.once("finish", () => activity.write("download", "completed",
+      { transport: "room-bridge", file: "library-package", bytes: bytes.length }));
+    res.end(bytes);
+  } finally {
+    activeRoomUploads--;
+  }
 }
 
 async function checkRoomChart(req, res, path) {
@@ -774,6 +798,8 @@ async function route(req, res) {
     const apk = /^\/downloads\/(astrodx-(?:\d+\.){3}\d+-lan\.\d+\.apk)$/.exec(url.pathname);
     if (apk && (req.method === "GET" || req.method === "HEAD")) return await downloadApk(req, res, apk[1]);
     if (url.pathname === "/api/ui/room-bundle" && req.method === "GET") return await serveRoomUi(res);
+    const bridge = /^\/api\/bridge\/room-package\/([a-f0-9]{64})$/.exec(url.pathname);
+    if (bridge && req.method === "GET") return await bridgeRoomPackage(req, res, bridge[1]);
     if (url.pathname === "/library/fingerprint.mjs" && req.method === "GET") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store",
         "x-content-type-options": "nosniff" });
