@@ -1,5 +1,6 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
+import { isIP, SocketAddress } from "node:net";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -9,16 +10,40 @@ const derive = promisify(scrypt);
 const tokenPattern = /^[a-f0-9]{64}$/;
 const statuses = new Set(["pending", "active", "disabled"]);
 const sessionMs = 7 * 24 * 60 * 60 * 1000;
+const registrationWindow = 24 * 60 * 60 * 1000;
+const registrationLimit = 5;
 const dummySalt = Buffer.alloc(16);
 const dummyHash = Buffer.alloc(64);
 const passwordOptions = { N: 32768, r: 8, p: 1, maxmem: 48 * 1024 * 1024 };
 const hashToken = value => createHash("sha256").update(value).digest("hex");
 
 export class AccountError extends Error {
-  constructor(status, message) {
+  constructor(status, message, retryAfter) {
     super(message);
     this.status = status;
+    this.retryAfter = retryAfter;
   }
+}
+
+function normalizedIP(address) {
+  if (typeof address !== "string" || address.includes("%") || !isIP(address)) {
+    throw new AccountError(400, "无法确认注册来源，请稍后重试。");
+  }
+  if (isIP(address) === 4) return address;
+  const ip = new SocketAddress({ address, family: "ipv6" }).address;
+  return ip.startsWith("::ffff:") && isIP(ip.slice(7)) === 4 ? ip.slice(7) : ip;
+}
+
+// Only an operator-configured edge can attest a client address. Authenticate the exact
+// registration body, address and time. Public forwarding headers are never authoritative.
+export function registrationAddress(peer, proof, body, key) {
+  if (proof === undefined) return normalizedIP(peer);
+  const match = /^v1;(\d{13});([0-9a-fA-F:.]{2,45});([a-f0-9]{64})$/.exec(proof);
+  const invalid = () => new AccountError(400, "注册来源验证失败，请刷新后重试。");
+  if (!match || !tokenPattern.test(key ?? "") || Math.abs(Date.now() - Number(match[1])) > 120_000) throw invalid();
+  const mac = createHmac("sha256", key).update(`adx-register-v1\n${match[1]}\n${match[2]}\n`).update(body).digest();
+  if (!timingSafeEqual(mac, Buffer.from(match[3], "hex"))) throw invalid();
+  return normalizedIP(match[2]);
 }
 
 function username(value) {
@@ -76,6 +101,20 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS account_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
       INSERT OR IGNORE INTO account_settings VALUES ('registration_open', 1);
     `);
+    // Older databases have no registration addresses. Do not infer them from login activity.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const columns = new Set(this.db.prepare("PRAGMA table_info(accounts)").all().map(row => row.name));
+      if (!columns.has("registration_ip")) this.db.exec("ALTER TABLE accounts ADD COLUMN registration_ip TEXT");
+      if (!columns.has("review_hidden")) {
+        this.db.exec("ALTER TABLE accounts ADD COLUMN review_hidden INTEGER NOT NULL DEFAULT 0 CHECK(review_hidden IN (0,1))");
+      }
+      this.db.exec("CREATE INDEX IF NOT EXISTS account_registrations ON accounts(registration_ip, registered_at)");
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   registrationOpen() {
@@ -106,8 +145,19 @@ export class Accounts {
     return [salt.toString("hex"), (await this.hash(password, salt)).toString("hex")];
   }
 
-  async create(input, administrator = false) {
-    if (!administrator && !this.registrationOpen()) throw new AccountError(403, "当前已关闭自行注册。");
+  checkRegistration(ip, now = Date.now()) {
+    if (!this.registrationOpen()) throw new AccountError(403, "当前已关闭自行注册。");
+    const row = this.db.prepare(`SELECT registered_at FROM accounts WHERE registration_ip=? AND registered_at>?
+      ORDER BY registered_at DESC LIMIT 1 OFFSET ?`).get(ip, now - registrationWindow, registrationLimit - 1);
+    if (row) {
+      const wait = Math.max(1, Math.ceil((row.registered_at + registrationWindow - now) / 1000));
+      throw new AccountError(429, "同一 IP 在最近 24 小时内最多注册 5 个账号，请稍后再试。", wait);
+    }
+  }
+
+  async create(input, administrator = false, address) {
+    const ip = administrator ? null : normalizedIP(address);
+    if (!administrator) this.checkRegistration(ip);
     const { name, key } = username(input.username);
     const status = administrator ? input.status ?? "active" : "pending";
     const download = administrator ? input.download ?? false : false;
@@ -116,15 +166,23 @@ export class Accounts {
       throw new AccountError(400, "账号状态或权限无效。");
     }
     const [salt, hash] = await this.passwordRecord(input.password);
-    if (!administrator && !this.registrationOpen()) throw new AccountError(403, "当前已关闭自行注册。");
-    if (this.db.prepare("SELECT id FROM accounts WHERE lookup_key=?").get(key)) {
-      throw new AccountError(409, "该账号已存在。");
+    // Password hashing yields. Recheck the rolling window and insert under the same lock.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const date = Date.now();
+      if (!administrator) this.checkRegistration(ip, date);
+      if (this.db.prepare("SELECT id FROM accounts WHERE lookup_key=?").get(key)) {
+        throw new AccountError(409, "该账号已存在。");
+      }
+      const row = this.db.prepare(`INSERT INTO accounts
+        (name,lookup_key,password_salt,password_hash,registered_at,status,download,upload,registration_ip)
+        VALUES (?,?,?,?,?,?,?,?,?) RETURNING *`).get(name, key, salt, hash, date, status, Number(download), Number(upload), ip);
+      this.db.exec("COMMIT");
+      return profile(row);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
     }
-    const date = Date.now();
-    const row = this.db.prepare(`INSERT INTO accounts
-      (name,lookup_key,password_salt,password_hash,registered_at,status,download,upload)
-      VALUES (?,?,?,?,?,?,?,?) RETURNING *`).get(name, key, salt, hash, date, status, Number(download), Number(upload));
-    return profile(row);
   }
 
   async login(input) {
@@ -187,8 +245,41 @@ export class Accounts {
   }
 
   list() {
-    return this.db.prepare(`SELECT name,status,download,upload,registered_at FROM accounts
-      ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, lookup_key`).all().map(profile);
+    return this.db.prepare(`SELECT id,name,status,download,upload,registered_at,registration_ip,review_hidden FROM accounts
+      ORDER BY registered_at DESC, id DESC`).all().map(row => ({ ...profile(row), id: row.id,
+        registrationIp: row.registration_ip, hidden: Boolean(row.review_hidden) }));
+  }
+
+  batch({ action, targets, download, upload }) {
+    const authorize = action === "authorize";
+    if (!["authorize", "hide", "restore"].includes(action) || !Array.isArray(targets) ||
+        !targets.length || targets.length > 100 || new Set(targets.map(item => item?.id)).size !== targets.length ||
+        targets.some(item => !Number.isSafeInteger(item?.id) || item.id < 1 ||
+          !(authorize ? ["pending", "active"].includes(item.status) : item.status === "pending"))) {
+      throw new AccountError(400, "请选择 1 到 100 个符合条件的账号。");
+    }
+    if (authorize && (typeof download !== "boolean" || typeof upload !== "boolean" || (!download && !upload))) {
+      throw new AccountError(400, "请至少选择一项要授予的权限。");
+    }
+    // Bulk changes cannot clear an existing grant, reopen a disabled account, or act on
+    // a stale selection. A conflict rolls back the entire selection.
+    const statement = authorize
+      ? this.db.prepare(`UPDATE accounts SET status='active', download=max(download,?), upload=max(upload,?)
+          WHERE id=? AND status=? AND review_hidden=0`)
+      : this.db.prepare("UPDATE accounts SET review_hidden=? WHERE id=? AND status='pending' AND review_hidden=?");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const { id, status } of targets) {
+        const result = authorize ? statement.run(Number(download), Number(upload), id, status)
+          : statement.run(Number(action === "hide"), id, Number(action === "restore"));
+        if (result.changes !== 1) throw new AccountError(409, "账号状态已变更，本次操作未生效。请刷新后重新选择。");
+      }
+      this.db.exec("COMMIT");
+      return { updated: targets.length };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   async update(name, input) {
@@ -205,8 +296,9 @@ export class Accounts {
     const [salt, hash] = changedPassword ?? [row.password_salt, row.password_hash];
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.db.prepare(`UPDATE accounts SET status=?,download=?,upload=?,password_salt=?,password_hash=?
-        WHERE id=? RETURNING *`).get(status, Number(download), Number(upload), salt, hash, row.id);
+      const result = this.db.prepare(`UPDATE accounts SET status=?,download=?,upload=?,password_salt=?,password_hash=?,
+        review_hidden=CASE WHEN ?='pending' THEN review_hidden ELSE 0 END
+        WHERE id=? RETURNING *`).get(status, Number(download), Number(upload), salt, hash, status, row.id);
       if (status === "disabled" || changedPassword) this.db.prepare("DELETE FROM account_sessions WHERE account_id=?").run(row.id);
       this.db.exec("COMMIT");
       return profile(result);

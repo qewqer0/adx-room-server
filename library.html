@@ -37,6 +37,7 @@
   <label>账号<input name="username" autocomplete="username" maxlength="64" required></label>
   <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
   <button value="login">登录</button><button id="register" value="register">注册</button>
+  <small id="register-note">自行注册会记录注册 IP，仅供管理员审核。同一 IP 在最近 24 小时最多注册 5 个账号。</small>
   <details><summary>忘记密码？</summary>请联系管理员核实身份。用管理员提供的临时密码登录，再点“修改密码”。</details>
 </form>
 <p id="account-status" role="status"></p>
@@ -96,6 +97,7 @@
     const canBrowse = Boolean(active && (account.download || account.upload));
     byId('signin').hidden = Boolean(account);
     byId('register').hidden = !state.registrationOpen;
+    byId('register-note').hidden = !state.registrationOpen;
     byId('session').hidden = !account;
     if (!account) closePasswordChange();
     byId('identity').textContent = account?.username ?? '';

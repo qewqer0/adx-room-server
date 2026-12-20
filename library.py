@@ -536,6 +536,17 @@ class Catalog:
                 digest.update(b"\n")
         return digest.hexdigest()
 
+    def chart_stats(self, chart_id):
+        """Small, storage-internal labels. Do not reopen a ZIP just to count a download."""
+        with self.connect() as db:
+            row = db.execute("""SELECT c.metadata,f.chart_sha,f.music_sha FROM charts c
+                LEFT JOIN fingerprints f ON f.id=c.id WHERE c.id=?""", (chart_id,)).fetchone()
+        if not row:
+            return None
+        metadata = json.loads(row[0])
+        identity = row[1] + ":" + row[2] if row[1] and row[2] else None
+        return {"identity": identity, "title": (metadata.get("title") or "")[:80], "artist": (metadata.get("artist") or "")[:80]}
+
     def list_charts(self, params):
         def arg(name, default=""):
             return params.get(name, [default])[0]
@@ -731,7 +742,7 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/charts/([a-f0-9]{64})/revision", url.path)
             if match:
                 _, _, size, revision = self.chart_revision(match[1])
-                return self.json({"bytes": size, "revision": revision})
+                return self.json({"bytes": size, "revision": revision, "stats": self.server.catalog.chart_stats(match[1])})
             match = re.fullmatch(r"/charts/([a-f0-9]{64})", url.path)
             if match:
                 return self.download(match[1])
@@ -757,12 +768,12 @@ class Handler(BaseHTTPRequestHandler):
                     if info.file_size != expected_size:
                         raise FileNotFoundError()
                     with archive.open(info) as stream:
-                        return self.send_zip(stream, PurePosixPath(member).name, expected_size)
+                        return self.send_zip(stream, PurePosixPath(member).name, expected_size, chart_id)
             with path.open("rb") as stream:
                 if os.fstat(stream.fileno()).st_size != expected_size:
                     raise FileNotFoundError()
                 title = json.loads(metadata)["title"]
-                return self.send_zip(stream, title + ".zip" if title else path.name, expected_size)
+                return self.send_zip(stream, title + ".zip" if title else path.name, expected_size, chart_id)
         except (FileNotFoundError, KeyError):
             self.json({"error": "Archive changed or is offline"}, 404)
 
@@ -852,8 +863,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def send_zip(self, stream, name, size):
+    def send_zip(self, stream, name, size, chart_id=None):
+        stats = self.server.catalog.chart_stats(chart_id) if chart_id else None
         self.send_response(200)
+        if stats:
+            self.send_header("X-ADX-Chart-Stats", quote(json.dumps(stats, ensure_ascii=False), safe=""))
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Length", str(size))
         self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(name, safe=""))

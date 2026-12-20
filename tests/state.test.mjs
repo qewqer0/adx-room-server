@@ -2,6 +2,91 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GameRoom } from "../src/room.ts";
 import { RoomDirectory } from "../src/directory.ts";
+import { Accounts, registrationAddress } from "../accounts.mjs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { PlayStatistics } from "../activity-log.mjs";
+import { isIPv4 } from "node:net";
+
+test("rolling self-registration window is exact and remains atomic across overlapping requests", async t => {
+  const store = new Accounts(":memory:");
+  t.after(() => store.db.close());
+  const ip = registrationAddress("::ffff:c000:201");
+  assert.ok(isIPv4(ip));
+  assert.equal(ip, registrationAddress("::ffff:" + ip));
+  assert.equal(registrationAddress("2001:0db8::0001"), "2001:db8::1");
+  const create = name => store.create({ username: name, password: randomBytes(16).toString("hex") }, false, ip);
+  const start = 1800000000000;
+  t.mock.method(Date, "now", () => start);
+  for (const name of ["one", "two", "three", "four"]) await create(name);
+  await assert.rejects(create("one"), { status: 409 });
+  const results = await Promise.allSettled([create("five"), create("six")]);
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.equal(results.find(r => r.status === "rejected").reason.status, 429);
+  await store.create({ username: "owner", password: randomBytes(16).toString("hex") }, true);
+  assert.equal(store.list().length, 6);
+  assert.equal(store.list()[0].registrationIp, null);
+  assert.doesNotThrow(() => store.checkRegistration("2001:db8::2"));
+  assert.throws(() => store.checkRegistration(ip, start + 86400000 - 1), { status: 429, retryAfter: 1 });
+  assert.doesNotThrow(() => store.checkRegistration(ip, start + 86400000));
+});
+
+test("account batch rejects stale or repeated targets, preserves grants and keeps pending visibility private", async t => {
+  const store = new Accounts(":memory:");
+  t.after(() => store.db.close());
+  const password = randomBytes(16).toString("hex");
+  for (const username of ["甲甲", "乙乙"]) {
+    await store.create({ username, password }, false, "2001:db8::1");
+  }
+  const [a, b] = store.list().map(({ id, status }) => ({ id, status }));
+  const grant = { action: "authorize", download: true, upload: false, targets: [a,b] };
+  assert.throws(() => store.batch({ ...grant, targets: [a,a] }), { status: 400 });
+  assert.throws(() => store.batch({ ...grant, targets: [] }), { status: 400 });
+  assert.throws(() => store.batch({ ...grant, targets: Array.from({length:101}, (_,i) => ({id:i+1,status:"pending"})) }), { status: 400 });
+  assert.throws(() => store.batch({ ...grant, download: false }), { status: 400 });
+  store.batch({ action: "hide", targets: [b] });
+  assert.throws(() => store.batch(grant), { status: 409 });
+  assert.deepEqual(store.list().map(r => [r.status,r.hidden]), [["pending",false],["pending",true]]);
+  const session = await store.login({ username: store.list()[1].username, password });
+  assert.equal(session.account.hidden, undefined);
+  assert.equal(session.account.registrationIp, undefined);
+  assert.equal(store.session(session.token).status, "pending");
+  store.batch({ action: "restore", targets: [b] });
+  assert.equal(store.batch(grant).updated, 2);
+  assert.throws(() => store.batch(grant), { status: 409 });
+  assert.equal(store.session(session.token).download, true);
+  store.batch({ ...grant, download: false, upload: true, targets: [{ ...b, status: "active" }] });
+  const state = store.session(session.token);
+  assert.ok(state.download && state.upload);
+  await store.update(state.username, { status: "disabled" });
+  assert.throws(() => store.batch({ ...grant, targets: [{ ...b, status: "active" }] }), { status: 409 });
+  assert.equal(store.session(session.token), null);
+});
+
+test("statistics merge matching charts, deduplicate receipts and distinguish nicknames from sessions", t => {
+  const stats = new PlayStatistics(":memory:");
+  t.after(() => stats.db.close());
+  const chart = { title: "Parallel", identity: randomBytes(32).toString("hex") + ":" + randomBytes(32).toString("hex") };
+  const sender = { kind: "download", chart, source: "pc", chartId: randomBytes(32).toString("hex"), at: Date.now() };
+  assert.ok(stats.record(sender, "library"));
+  const receipt = { ...sender, source: "server", chartId: randomBytes(32).toString("hex"), receipt: randomUUID() };
+  for (let n = 0; n < 2; n++) assert.ok(stats.record(receipt, "library"));
+  const players = [1,2].map(() => ({ id: randomUUID(), name: "同名玩家" }));
+  const result = { kind: "round", roomId: randomUUID(), round: 2, players, chart, at: Date.now() };
+  assert.equal(stats.record({ ...result, players: [players[0],players[0]] }, "edge"), false);
+  assert.equal(stats.record({ ...result, players: [] }, "edge"), false);
+  for (let n = 0; n < 2; n++) assert.ok(stats.record(result, "edge"));
+  assert.ok(stats.record({ ...result, round:3, players:players.slice(0,1) }, "edge"));
+  assert.ok(stats.record({ ...result, roomId:randomUUID(), at:Date.now() - 2 * 86400_000 }, "main"));
+  const read = str => stats.report(new URLSearchParams(str));
+  assert.equal(read("").total, 1);
+  assert.deepEqual(read("days=1").totals, { downloads:2, oss:1, packages:0, plays:3, rounds:2 });
+  assert.equal(read("view=players").total, 4);
+  assert.equal(read("view=names").total, 1);
+  assert.equal(read("view=names").items[0].rounds, 5);
+  assert.equal(read("view=players&days=1").items[0].rounds, 2);
+  assert.equal(read("view=players&sort=downloads"), null);
+  assert.equal(read("q=other").total, 0);
+});
 
 function emulateStorage(initial) {
   let row = JSON.stringify(initial);

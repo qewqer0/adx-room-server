@@ -85,6 +85,19 @@ python -B library.py --port 18766 --root "D:\MyCharts" --data ".local/catalog" -
 - 从已安装依赖的服务端仓库根目录启动 `node --env-file=.local/link.env cloudflare/link-agent.mjs`，环境文件路径按实际情况替换。正式使用时交给系统服务管理。它只主动连固定的 WSS 地址，验证 HTTPS 证书，不开新端口。支持指定的账号与谱库接口，不接收任意网址、房间请求或管理操作。
 - 验证浏览器能打开 `/library`，未登录请求 `/api/library/charts` 应返回 401。登录自己的已授权账号再核对来源、封面和实际下载。链接不可用时检查两边的地址、证书有效期和密钥配置。不要关闭证书校验。需要停用时先确认 HTTPS 回源可用，移除 Worker 的 `LIBRARY_LINK_KEY` 后停用专用进程。
 
+## 共用注册限制和联机统计
+
+仅在接入自建谱库后需要。纯房间服无需这些设置。账号审批、统计和管理令牌仍只在自建服务处理。连接器与 Worker 要同步更新，特别是连接器旁的 `paths.mjs`。
+
+在密码管理器中生成两份互不相同的 32 字节随机值，分别保存为 64 位小写十六进制字符串。按下表放入 Worker 的 Secrets 和自建网关的私有环境文件，重启网关让配置生效。不要复用已有密钥，不要把值放在客户端或 Git。
+
+| Worker Secret | 网关环境变量 | 用途 |
+| --- | --- | --- |
+| `REGISTRATION_FORWARD_KEY` | `ADX_REGISTRATION_FORWARD_KEY` | 验证来自边缘的注册 IP、时间和请求正文。两个入口共同执行每个 IP 滚动 24 小时最多成功注册 5 个账号的规则 |
+| `ROOM_STATS_KEY` | `ADX_ROOM_STATS_KEY` | 验证发包和完赛事件，在自建服务的管理页查看汇总 |
+
+注册入口必须能读取来自平台的真实访问地址。缺少注册转发设置时请让玩家在主服注册，不影响已有账号登录。统计可单独关闭。联机统计按本次进房的成员区分，不发送聊天、密码、谱库令牌或玩家 IP。昵称合计可能包含同名玩家。
+
 ## 维护和回退
 
 升级前先核对房间已空闲、当前版本号和绑定名称。保留原 Durable Objects 类名、迁移标签、Worker 名和 R2 桶，不要删桶重建。用 `npx.cmd --yes wrangler@4.171.0 deployments list --config cloudflare/wrangler.jsonc` 查看版本。出现异常时在 Cloudflare 控制台选择最近验证可用的 Worker 版本回滚。若更改过 Pages 路由，也单独检查 Pages 版本。回滚前核对所需绑定是否仍存在。

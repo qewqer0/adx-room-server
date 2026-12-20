@@ -26,6 +26,7 @@ interface Player {
   nomination?: Nomination | { playerId: string; abstained: true };
 }
 interface State {
+  statsId?: string;
   code: string; password: string; salt: string; host: string; phase: Phase; round: number; roundError?: string;
   startAt: number | null; deadline: number; players: Record<string, Player>;
   charts: string[]; chart: StoredChart | null; slot: string;
@@ -78,8 +79,14 @@ export class GameRoom {
   private state: State | null;
   private serial = Date.now() * 1000;
   private lastLobbyPublish = 0;
+  private report?: (body: string) => Promise<boolean>;
+  private flushing = false;
 
-  constructor(private readonly ctx: DurableObjectState, private readonly env: Env) {
+  constructor(private readonly ctx: DurableObjectState, private readonly env: Env,
+              submit?: (body: string) => Promise<boolean>) {
+    const local = env.ROOM_STATISTICS as Fetcher | undefined;
+    if (local) this.report = async body => (await local.fetch(String(env.ROOM_STATS_ORIGIN), { method: "POST", body })).ok;
+    else if (typeof submit === "function") this.report = submit;
     this.state = load<State | null>(ctx, null);
     if (!this.state) return;
     for (const ws of ctx.getWebSockets()) {
@@ -93,6 +100,39 @@ export class GameRoom {
         member.gameScore = wire.score;
       }
     }
+  }
+
+  // A bounded outbox is independent of the player snapshot. Do not wait for the
+  // statistics service on the gameplay path and never send credentials or chat.
+  private enqueueStat(chart: StoredChart, event: Record<string, unknown>) {
+    if (!this.report) return;
+    try {
+      const { identity, chartHash, title, artist } = chart;
+      const body = JSON.stringify({ ...event, chart: { identity, chartHash, title: text(title, 80), artist: text(artist, 80) } });
+      const sql = this.ctx.storage.sql;
+      sql.exec("CREATE TABLE IF NOT EXISTS reports (seq INTEGER PRIMARY KEY, created INTEGER, payload TEXT)");
+      sql.exec("INSERT INTO reports(created,payload) VALUES (?,?)", Date.now(), body);
+      this.ctx.waitUntil(this.flushStats());
+    } catch { console.warn("Could not queue room statistics."); }
+  }
+
+  private async flushStats() {
+    if (!this.report || this.flushing) return;
+    this.flushing = true;
+    try {
+      const sql = this.ctx.storage.sql;
+      if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name='reports'").toArray().length) return;
+      sql.exec("DELETE FROM reports WHERE created<? OR seq <= (SELECT max(seq)-4096 FROM reports)", Date.now() - 6 * 86400_000);
+      for (let i = 0; i < 16; i++) {
+        const row = sql.exec<{seq: number; payload: string}>("SELECT seq,payload FROM reports ORDER BY seq LIMIT 1").toArray()[0];
+        if (!row) return;
+        if (!await this.report(row.payload)) break;
+        sql.exec("DELETE FROM reports WHERE seq=?", row.seq);
+      }
+    } catch { /* an offline connector can retry after the next alarm */ }
+    finally { this.flushing = false; }
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > Date.now() + MINUTE) await this.ctx.storage.setAlarm(Date.now() + MINUTE);
   }
 
   async fetch(request: Request) {
@@ -148,7 +188,15 @@ export class GameRoom {
         const blob = await this.env.CHARTS.get(chart.objectKey + "/" + action);
         if (!blob) throw new HttpError(404, "Chart expired. Share it again.");
         console.log("chart_download", { type: action, bytes: blob.size });
-        return new Response(blob.body, { headers: {
+        let stream = blob.body;
+        if (action === "package" && this.report) {
+          const pass = new FixedLengthStream(blob.size);
+          this.ctx.waitUntil(blob.body.pipeTo(pass.writable).then(() => {
+            this.enqueueStat(chart, { kind: "package", id: crypto.randomUUID(), at: Date.now() });
+          }, () => { /* cancelled transfers do not count */ }));
+          stream = pass.readable;
+        }
+        return new Response(stream, { headers: {
           "Cache-Control": "private, no-store", "Content-Type": blob.httpMetadata?.contentType ?? "application/octet-stream",
           "Content-Length": String(blob.size), "X-Chart-Package": chart.id
         } });
@@ -179,6 +227,7 @@ export class GameRoom {
       if (this.state) throw new HttpError(409, "Room code already in use.");
       const salt = token();
       this.state = {
+        statsId: crypto.randomUUID(),
         code, password: password ? await sha(salt + password) : "", salt, host: key, phase: "lobby",
         round: 0, startAt: null, deadline: 0, players: {}, charts: [], chart: null, slot: "",
         roomType: roomType as RoomType | undefined, hostPolicy: roomType === "random" ? "fixed" : roomType
@@ -628,6 +677,11 @@ export class GameRoom {
     };
     if (!room.roundError && room.lastResult?.round === room.round) {
       room.history = [room.lastResult, ...(room.history ?? []).filter(r => r.round !== room.round)].slice(0, 10);
+      const finished = players.filter(([, p]) => p.finished && !p.abandoned).map(([, p]) => ({ id: p.id, name: p.name }));
+      if (players.length >= 2 && finished.length && room.chart) {
+        room.statsId ??= players[0][1].id;
+        this.enqueueStat(room.chart, { kind: "round", roomId: room.statsId, round: room.round, at: now, players: finished });
+      }
     }
     if (!room.roundError && room.hostPolicy === "winner") {
       const winner = players.filter(([id, p]) => p.finished && this.connected(id, p, now))
@@ -758,6 +812,7 @@ export class GameRoom {
   }
 
   async alarm() {
+    if (this.report) this.ctx.waitUntil(this.flushStats());
     const room = this.state;
     if (!room) return;
     const changed = this.advance(room, Date.now());

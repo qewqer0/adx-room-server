@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { build } from "esbuild";
 import { zipSync } from "fflate";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
 import { fileURLToPath } from "node:url";
 import { librarySession } from "./link-agent.mjs";
 import { linkRoute, validRequest, zipLimit } from "./paths.mjs";
+import { registrationAddress } from "../accounts.mjs";
 
 const root = fileURLToPath(new URL("./index.ts", import.meta.url));
 const script = (await build({ entryPoints: [root], platform: "neutral", bundle: true, write: false,
@@ -133,12 +134,15 @@ test("connector accepts only explicit library operations, never rooms, files, ad
 });
 test("authenticated outbound library connection, account cookies, bounded ZIP, and private room reuse", {timeout:35000}, async t => {
   const linkSecret = randomBytes(32).toString("hex");
+  const registrationKey = randomBytes(32).toString("hex");
+  const statsKey = randomBytes(32).toString("hex");
   const login = randomBytes(32).toString("hex");
   const source = fixture();
   const selected = fixture(8);
   const large = randomBytes(1200200);
   const calls = [];
-  const send = await runtime(t, { LIBRARY_ORIGIN: address, ROOM_READ_KEY: key, LIBRARY_LINK_KEY: linkSecret },
+  const send = await runtime(t, { LIBRARY_ORIGIN: address, ROOM_READ_KEY: key, LIBRARY_LINK_KEY: linkSecret,
+    REGISTRATION_FORWARD_KEY: registrationKey, ROOM_STATS_KEY: statsKey },
     () => assert.fail("The connector must not issue fetch to an arbitrary target."));
   const connect = async secret => send(linkRoute,{headers: { Upgrade: "websocket", "X-ADX-Library-Link": secret }});
   assert.equal((await send(linkRoute)).status,404);
@@ -189,6 +193,33 @@ test("authenticated outbound library connection, account cookies, bounded ZIP, a
   assert.equal(pick.headers.get("X-ADX-Reuse"),"library");
   assert.equal(calls.at(-1).headers["x-adx-library-pick"],"server");
   assert.equal(calls.at(-1).headers.authorization,undefined);
+  const submit = post({username: "临时用户", password: randomBytes(12).toString("hex")});
+  const result = await send("/api/accounts/register", { ...submit, headers: {
+    "Content-Type": "application/json", "CF-Connecting-IP": "2001:db8::3",
+    "X-Forwarded-For": "2001:db8::5", "X-ADX-Registration": "untrusted"
+  } });
+  assert.equal(result.status, 200);
+  const { headers, body } = calls.at(-1);
+  const proof = headers["x-adx-registration"];
+  assert.equal(headers["x-forwarded-for"], undefined);
+  assert.equal(headers["cf-connecting-ip"], undefined);
+  assert.equal(registrationAddress("::1", proof, body, registrationKey), "2001:db8::3");
+  assert.throws(() => registrationAddress("::1", proof, Buffer.from("{}"), registrationKey), { status: 400 });
+  assert.throws(() => registrationAddress("::1", proof, body, key), { status: 400 });
+  const path = "/api/bridge/room-stats";
+  assert.equal((await send(path,post({}))).status,404);
+  const download = await send("/api/room/" + host.room.code + "/package", {
+    headers: { "X-Player": host.token, "X-Chart-Package": sha(source.data) }
+  });
+  assert.equal(sha(Buffer.from(await download.arrayBuffer())), sha(source.data));
+  for (let i = 0; i < 80 && !calls.at(-1).url.endsWith(path); i++) await new Promise(r=>setTimeout(r,25));
+  const last = calls.at(-1);
+  assert.equal(last.url, address + path);
+  const mac = createHmac("sha256", statsKey).update("adx-room-stats-v1\n").update(last.body).digest("hex");
+  assert.equal(last.headers["x-adx-room-stats"], mac);
+  assert.equal(last.headers.authorization, undefined);
+  assert.equal(JSON.parse(last.body).kind, "package");
+  assert.equal(JSON.parse(last.body).chart.chartHash, source.hash);
 });
 test("PC connector sees only a content hash, without account traffic or room identity", {timeout:20000}, async t => {
   const pcKey = randomBytes(32).toString("hex");

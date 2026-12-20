@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, readFileSync, realpathSync } from "node:fs";
 import { open as openRoomUi } from "node:fs/promises";
@@ -11,12 +11,12 @@ import { performance } from "node:perf_hooks";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare, Response as RuntimeResponse } from "miniflare";
 import sharp from "sharp";
-import { AccountError, Accounts, bearer, sessionCookie, sessionToken } from "./accounts.mjs";
+import { AccountError, Accounts, bearer, registrationAddress, sessionCookie, sessionToken } from "./accounts.mjs";
 import { UploadRequests } from "./library-requests.mjs";
 import { OssTransfer } from "./oss-transfer.mjs";
-import { ActivityLog } from "./activity-log.mjs";
+import { ActivityLog, PlayStatistics } from "./activity-log.mjs";
 
 const loopback = "127.0.0.1";
 const uploadLimit = 25_165_824;
@@ -74,6 +74,17 @@ const oss = new OssTransfer(process.env.ADX_OSS_BUCKET, process.env.ADX_OSS_ROLE
 const activity = new ActivityLog(join(dirname(accountsPath), "activity-pending.sqlite3"),
   events => storageJson(providers.pc ? "pc" : "server", "/activity-events", jsonPost(events)));
 const downloadReceipts = new Map();
+const statistics = new PlayStatistics(join(dirname(accountsPath), "statistics.sqlite3"));
+
+function recordStat(event, server) {
+  try { return statistics.record(event, server); }
+  catch (error) { activity.warn(error); return false; }
+}
+
+function downloaded(details, stats) {
+  recordStat({ kind: "download", chart: stats ?? {}, at: Date.now(), source: details.source,
+    chartId: details.chartId, receipt: details.receipt }, "library");
+}
 
 const bindings = {
   MAX_PLAYERS: "4", MAX_PACKAGE_BYTES: String(uploadLimit), MAX_ROOM_CHARTS: "30",
@@ -85,13 +96,17 @@ for (const name of Object.keys(bindings)) bindings[name] = process.env[name] ?? 
 
 const runtime = new Miniflare(convertV4MiniflareOptions({
   host: loopback, port: 0, cf: false,
+  serviceBindings: {
+    ROOM_STATISTICS: async request => new RuntimeResponse(null,
+      { status: recordStat(await request.json(), "main") ? 204 : 503 })
+  },
   handleStructuredLogs(entry) {
     const output = entry.level === "error" || entry.level === "warn" ? console.error : console.log;
     output(entry.message);
     activity.room(entry);
   },
   modules: true, scriptPath: fileURLToPath(new URL("./worker.mjs", import.meta.url)),
-  compatibilityDate: "2026-12-07", bindings,
+  compatibilityDate: "2026-12-07", bindings: { ...bindings, ROOM_STATS_ORIGIN: publicOrigin },
   durableObjects: { ROOMS: { className: "GameRoom", useSQLite: true },
     DIRECTORY: { className: "RoomDirectory", useSQLite: true } },
   durableObjectsPersist: process.env.ADX_STATE || true,
@@ -102,7 +117,7 @@ const staticPage = readFileSync(new URL("./library.html", import.meta.url));
 const adminPage = readFileSync(new URL("./accounts-admin.html", import.meta.url));
 const fingerprintModule = readFileSync(new URL("./browser-fingerprint.mjs", import.meta.url));
 
-const sensitive = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
+const sensitive = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "x-adx-registration", "x-adx-room-stats",
   "trailer", "transfer-encoding", "upgrade", "host", "forwarded", "x-forwarded-for", "cf-connecting-ip",
   "authorization", "cookie", "x-storage-secret", "x-adx-room-read", "x-adx-client-ip", "proxy-connection", "expect"]);
 const usage = new Map();
@@ -176,17 +191,26 @@ function countSubjectAttempt(key, limit, windowMs = 60_000, now = Date.now()) {
   }
 }
 
-async function accountInput(req) {
+async function accountBody(req) {
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) {
     throw new AccountError(415, "请发送 JSON 请求。");
   }
+  try { return await readBounded(req, 8192); }
+  catch { throw new AccountError(400, "请求格式无效。"); }
+}
+
+function decodeAccountInput(bytes) {
   try {
-    const body = JSON.parse((await readBounded(req, 8192)).toString("utf8"));
+    const body = JSON.parse(bytes.toString("utf8"));
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid JSON object");
     return body;
   } catch {
     throw new AccountError(400, "请求格式无效。");
   }
+}
+
+async function accountInput(req) {
+  return decodeAccountInput(await accountBody(req));
 }
 
 async function accountRoutes(req, res, path) {
@@ -195,8 +219,13 @@ async function accountRoutes(req, res, path) {
     return json(res, 200, { account: accounts.session(token), registrationOpen: accounts.registrationOpen() });
   }
   if (req.method === "POST" && path === "/api/accounts/register") {
-    countAccountAttempt(req, path, 5);
-    return json(res, 201, { account: await accounts.create(await accountInput(req)) });
+    const bytes = await accountBody(req);
+    // Use the same gateway-derived address as rooms, never a caller-supplied proxy header.
+    const ip = registrationAddress(headersFor(req)["cf-connecting-ip"], req.headers["x-adx-registration"], bytes,
+      process.env.ADX_REGISTRATION_FORWARD_KEY);
+    accounts.checkRegistration(ip);
+    countSubjectAttempt(`${path}:${ip}`, 5);
+    return json(res, 201, { account: await accounts.create(decodeAccountInput(bytes), false, ip) });
   }
   if (req.method === "POST" && path === "/api/accounts/login") {
     countAccountAttempt(req, path, 15);
@@ -232,8 +261,14 @@ async function accountRoutes(req, res, path) {
   return json(res, 404, { error: "账号接口不存在。" });
 }
 
-async function adminRoutes(req, res, path) {
+async function adminRoutes(req, res, url) {
   requireAdmin(req);
+  const path = url.pathname;
+  if (path === "/api/admin/statistics" && req.method === "GET") {
+    const data = statistics.report(url.searchParams);
+    if (!data) throw new AccountError(400, "统计查询条件无效。");
+    return json(res, 200, data);
+  }
   if (path === "/api/admin/library/oss-cache" && req.method === "POST") {
     const { source, id } = await accountInput(req);
     if (!["pc", "server"].includes(source) || !isDigest(id)) throw new AccountError(400, "请指定谱包来源和 ID。");
@@ -244,6 +279,9 @@ async function adminRoutes(req, res, path) {
   }
   if (path === "/api/admin/accounts" && req.method === "POST") {
     return json(res, 201, { account: await accounts.create(await accountInput(req), true) });
+  }
+  if (path === "/api/admin/accounts/batch" && req.method === "POST") {
+    return json(res, 200, accounts.batch(await accountInput(req)));
   }
   if (path === "/api/admin/registration" && req.method === "PATCH") {
     return json(res, 200, accounts.setRegistration((await accountInput(req)).open));
@@ -287,11 +325,11 @@ async function storageJson(source, path, options = {}, timeout = 3500) {
 }
 
 async function cacheEntry(source, id) {
-  const { bytes, revision } = await storageJson(source, `/charts/${id}/revision`);
+  const { bytes, revision, stats } = await storageJson(source, `/charts/${id}/revision`);
   if (!isDigest(revision) || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) {
     throw new AccountError(413, "OSS 试用支持 24 MiB 以内的单曲 ZIP。");
   }
-  return { bytes, revision, key: oss.cacheKey(source, id, revision) };
+  return { bytes, revision, stats, key: oss.cacheKey(source, id, revision) };
 }
 
 function jsonPost(value) {
@@ -319,8 +357,8 @@ async function downloadTransfer(source, id) {
   const fallback = { mode: "proxy", url: `/api/library/charts/${id}/download?source=${source}` };
   if (!oss.origin) return fallback;
   try {
-    const { key, bytes } = await cacheEntry(source, id);
-    if (await oss.exists(key, bytes)) return { mode: "oss", url: await oss.getUrl(key), bytes };
+    const { key, bytes, stats } = await cacheEntry(source, id);
+    if (await oss.exists(key, bytes)) return { mode: "oss", url: await oss.getUrl(key), bytes, stats };
   } catch {
     // The original endpoint remains available for cache misses and OSS failures.
   }
@@ -506,13 +544,24 @@ async function checkRoomChart(req, res, path) {
 
 async function relay(res, response, { limited = false, download } = {}) {
   const controller = new AbortController();
+  const meta = response.headers["x-adx-chart-stats"];
+  delete response.headers["x-adx-chart-stats"];
   let bytes = 0;
   res.once("close", () => {
     controller.abort();
     response.destroy();
     if (download && !res.writableFinished) activity.write("download", "interrupted", { ...download, bytes });
   });
-  if (download) res.once("finish", () => activity.write("download", "completed", { ...download, bytes }));
+  if (download) res.once("finish", () => {
+    activity.write("download", "completed", { ...download, bytes });
+    if (download.chartId && bytes > 0 && bytes === Number(response.headers["content-length"])) {
+      let stats;
+      if (meta) {
+        try { stats = JSON.parse(decodeURIComponent(meta)); } catch { /* keep the storage ID */ }
+      }
+      downloaded(download, stats);
+    }
+  });
   const headers = { ...response.headers, "x-content-type-options": "nosniff" };
   for (const name of ["connection", "transfer-encoding", "keep-alive"]) delete headers[name];
   res.writeHead(response.statusCode, headers);
@@ -629,6 +678,7 @@ async function library(req, res, url) {
     }
     if (!receipt.confirmed) {
       activity.write("download", "client_confirmed", receipt.details);
+      downloaded(receipt.details, receipt.stats);
       receipt.confirmed = true;
     }
     return json(res, 200, { ok: true });
@@ -672,7 +722,8 @@ async function library(req, res, url) {
       const details = { transport: "oss", source: selected, chartId: transfer[1], account: account.username,
         bytes: ticket.bytes, receipt };
       if (downloadReceipts.size >= 4096) downloadReceipts.delete(downloadReceipts.keys().next().value);
-      downloadReceipts.set(receipt, { expires: Date.now() + 600_000, details });
+      downloadReceipts.set(receipt, { expires: Date.now() + 600_000, details, stats: ticket.stats });
+      delete ticket.stats;
       activity.write("download", "signed_url_issued", details);
       ticket.receipt = receipt;
     }
@@ -815,6 +866,17 @@ async function serveRoomUi(res) {
   }
 }
 
+async function acceptRoomStats(req, res) {
+  const key = process.env.ADX_ROOM_STATS_KEY;
+  const proof = req.headers["x-adx-room-stats"];
+  if (!isDigest(key) || !isDigest(proof)) return json(res, 404, { error: "Unavailable" });
+  const bytes = await accountBody(req);
+  const expected = createHmac("sha256", key).update("adx-room-stats-v1\n").update(bytes).digest();
+  if (!timingSafeEqual(Buffer.from(proof, "hex"), expected)) return json(res, 404, { error: "Unavailable" });
+  const ok = recordStat(decodeAccountInput(bytes), "edge");
+  return json(res, ok ? 200 : 503, { ok });
+}
+
 async function route(req, res) {
   try {
     if (!admit(req)) return json(res, 429, { error: "Too many requests" });
@@ -825,6 +887,7 @@ async function route(req, res) {
     if (url.pathname === "/api/ui/room-bundle" && req.method === "GET") return await serveRoomUi(res);
     const bridge = /^\/api\/bridge\/room-package\/([a-f0-9]{64})$/.exec(url.pathname);
     if (bridge && req.method === "GET") return await bridgeRoomPackage(req, res, bridge[1]);
+    if (url.pathname === "/api/bridge/room-stats" && req.method === "POST") return await acceptRoomStats(req, res);
     if (url.pathname === "/library/fingerprint.mjs" && req.method === "GET") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store",
         "x-content-type-options": "nosniff" });
@@ -838,7 +901,7 @@ async function route(req, res) {
       return res.end(url.pathname === "/library/admin" ? adminPage : staticPage);
     }
     if (url.pathname.startsWith("/api/accounts/")) return await accountRoutes(req, res, url.pathname);
-    if (url.pathname.startsWith("/api/admin/")) return await adminRoutes(req, res, url.pathname);
+    if (url.pathname.startsWith("/api/admin/")) return await adminRoutes(req, res, url);
     if (url.pathname.startsWith("/api/library/")) return await library(req, res, url);
     const roomUpload = /^\/api\/room\/\d{4}\/upload$/.test(url.pathname) && req.method === "POST";
     if (roomUpload && !validLength(req, uploadLimit)) return json(res, 413, { error: "Invalid chart package length." });
@@ -863,7 +926,7 @@ async function route(req, res) {
     }
   } catch (error) {
     if (error instanceof AccountError && !res.headersSent && !res.destroyed) {
-      return json(res, error.status, { error: error.message });
+      return json(res, error.status, { error: error.message }, error.retryAfter ? { "retry-after": error.retryAfter } : {});
     }
     if (!res.headersSent && !res.destroyed) {
       console.error("ADX request failed", error.code ?? error.name);

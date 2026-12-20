@@ -1,228 +1,904 @@
 <!doctype html>
 <html lang="zh-CN">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ADX 谱库管理</title>
 <style>
-  :root { color-scheme: dark; font: 16px/1.55 system-ui, 'Microsoft YaHei', sans-serif; background: #101822; color: #eaf0f6; }
-  body { max-width: 1040px; margin: auto; padding: 24px; }
-  header, form, .actions, article { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-  header { justify-content: space-between; }
-  section { margin-block: 22px; }
-  form, article { background: #192737; border: 1px solid #324457; border-radius: 10px; padding: 12px; margin-block: 10px; }
-  article > div:first-child { flex: 1 1 220px; }
-  label { display: grid; gap: 3px; color: #c1d0df; font-size: .93rem; }
-  label.check { display: flex; align-items: center; gap: 5px; }
-  input, select, button { font: inherit; max-width: 100%; min-width: 0; color: inherit; background: #132235; border: 1px solid #4c677f; border-radius: 6px; padding: 5px 8px; }
-  button { cursor: pointer; background: #174669; }
-  button:disabled { cursor: default; opacity: .55; }
-  a { color: #9fd5ff; }
-  small, output { color: #b7c7d7; overflow-wrap: anywhere; }
-  p { margin: 4px 0; overflow-wrap: anywhere; }
-  [hidden] { display: none !important; }
+:root {
+  color-scheme: dark;
+  --bg:#0c131f; --panel:#141f2f; --raised:#1a283b; --line:#2b3b50; --field:#101b2a;
+  --text:#f1f5fc; --soft:#acbed4; --accent:#65dfcf; --ink:#052821; --blue:#93caff;
+  --warn:#ffd38a; --error:#ffaaa6;
+  font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif;
+  background:var(--bg); color:var(--text); font-variant-numeric:tabular-nums;
+}
+* { box-sizing:border-box }
+body,h1,h2,p { margin:0 }
+[hidden] { display:none !important }
+a,button,input,select { font:inherit; color:inherit; min-width:0 }
+a,button,summary,label.check,input[type=checkbox],select { cursor:pointer }
+button,.button,input:not([type=checkbox]),select {
+  background:var(--field); border:1px solid #41536b; border-radius:8px; min-height:44px; padding:8px 13px;
+}
+input::placeholder { color:#94a8c0 }
+button,.button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  font-size:.91rem; font-weight:550; text-decoration:none; white-space:nowrap;
+  background:var(--raised); transition:background-color .15s,border-color .15s;
+}
+button:hover:not(:disabled),.button:hover { background:#263b55; border-color:#7088a3 }
+button:active:not(:disabled) { background:var(--field) }
+button:disabled { opacity:.46; cursor:default }
+button.primary { background:var(--accent); border-color:var(--accent); color:var(--ink); font-weight:700 }
+button.primary:hover:not(:disabled) { background:#94efe1; border-color:#94efe1 }
+button.plain,.button.plain { background:transparent; border-color:transparent; color:var(--soft) }
+button.link { color:var(--blue); border:0; background:transparent; padding:6px 9px }
+button.link.good,.ok { color:var(--accent) }
+:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+svg { width:19px; height:19px; stroke:currentColor; stroke-width:1.8; fill:none; stroke-linecap:round; stroke-linejoin:round; flex:none }
+input[type=checkbox] { width:18px; height:18px; flex:none; margin:0; accent-color:var(--accent) }
+label { font-size:.9rem; color:var(--soft); display:grid; gap:6px }
+label input,label select { color:var(--text); font-size:1rem; width:100% }
+label.check { display:inline-flex; align-items:center; gap:9px; min-height:44px; color:var(--text) }
+label.pick { width:44px; height:44px; display:flex; align-items:center; justify-content:center; cursor:pointer }
+.wrap { width:min(1200px,94%); margin-inline:auto }
+.bar,.actions,.row,.tabs,.filters,.band,.brand,article { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.row,.bar,.band,article { justify-content:space-between }
+header { background:#101a29; border-bottom:1px solid var(--line) }
+.bar { padding-block:14px }
+.brand { gap:13px }
+.brand svg { width:38px; height:38px; color:var(--accent); stroke-width:2.4 }
+h1 { font-size:1.2rem; letter-spacing:.03em }
+h1 b { font-size:1.28rem; letter-spacing:.05em; margin-right:8px }
+h2 { font-size:1.45rem; font-weight:650 }
+h3 { margin:0; font-size:1.05rem }
+small,.muted { color:var(--soft); font-size:.87rem }
+nav { display:flex; gap:24px; border-bottom:1px solid var(--line); margin:12px 0 24px }
+nav button { background:none; border:none; border-bottom:3px solid transparent; color:var(--soft); padding:12px 4px; font-size:1rem; border-radius:0 }
+nav button[aria-pressed=true] { border-color:var(--accent); color:var(--text) }
+nav button:hover:not(:disabled) { background:transparent; color:var(--accent); border-color:var(--accent) }
+.count { font-size:.82rem; font-weight:600; min-width:1.45rem; border-radius:5px; padding:1px 6px; color:var(--soft); background:#24354c }
+nav .count { color:var(--warn) }
+main { padding-bottom:50px }
+#unlock { margin:clamp(42px,12vh,140px) auto; width:min(408px,100%); padding:28px; display:grid; gap:22px }
+#unlock h2 { margin-bottom:4px }
+.panel,dialog,article { background:var(--panel); border:1px solid var(--line); border-radius:14px }
+.panel { margin-top:18px }
+.tabs { gap:8px; margin-top:20px }
+.tabs button { color:var(--soft); background:transparent; border-color:var(--line); padding:7px 13px }
+.tabs button[aria-pressed=true] { color:var(--accent); background:#143437; border-color:#368e85 }
+.tabs button[aria-pressed=true] .count { background:#245251; color:#bff8ef }
+.filters { gap:12px; padding:18px 20px; align-items:end }
+.filters .search { flex:1 1 220px; position:relative }
+.search svg { position:absolute; bottom:13px; left:13px }
+.search input { padding-left:41px }
+.filters select { min-width:151px }
+.band { padding:10px 20px; background:var(--raised); border-block:1px solid var(--line); position:sticky; top:0; z-index:2 }
+.band .actions { gap:16px }
+#selection { color:var(--accent); font-size:.9rem }
+.table-wrap { padding-inline:10px }
+table { width:100%; border-collapse:collapse; text-align:left; table-layout:fixed; font-size:.92rem }
+th,td { padding:9px 10px; overflow-wrap:anywhere; vertical-align:middle }
+td { border-top:1px solid var(--line) }
+th { color:var(--soft); font-size:.82rem; font-weight:500; padding-block:13px }
+th:first-child,td:first-child { width:44px; padding:0 }
+th:nth-child(2) { width:18% }
+th:nth-child(3) { width:19% }
+th:nth-child(4) { width:20% }
+th:nth-child(5) { width:11% }
+th:last-child { width:162px }
+th:last-child,td:last-child { text-align:right }
+tbody tr:hover { background:#1b2b40 }
+tr.selected { background:#163238 }
+td strong { font-size:.98rem }
+td .actions { justify-content:end; gap:3px }
+td.ip { font: .88rem/1.55 Consolas,monospace; color:#c9d8ed }
+td.date { white-space:nowrap }
+.status { display:inline-flex; gap:7px; align-items:center; color:var(--soft); white-space:nowrap; font-size:.86rem }
+.status::before { content:""; background:currentColor; width:7px; height:7px; border-radius:50% }
+.pending { color:var(--warn) }
+.active { color:var(--accent) }
+.disabled { color:var(--error) }
+#pager { padding:12px 20px; border-top:1px solid var(--line) }
+.empty { color:var(--soft); padding:48px 12px; text-align:center }
+article { padding:18px 20px; margin-top:12px; gap:18px }
+article>div:first-child { flex:1 1 340px }
+article p { color:var(--soft); margin-top:5px; font-size:.92rem }
+article p,article small,dialog p,dialog h2 { overflow-wrap:anywhere }
+output { display:block; color:var(--error); font-size:.93rem; overflow-wrap:anywhere }
+output:empty { display:none }
+#message:not(:empty) {
+  position:fixed; bottom:max(20px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); z-index:4;
+  width:max-content; max-width:92%; border-radius:9px; padding:12px 20px; background:#193237; border:1px solid #397a72;
+  box-shadow:0 8px 35px #0006; color:#d6fff9; pointer-events:none;
+}
+#message.error:not(:empty) { color:#ffe0df; background:#42272e; border-color:#805058 }
+dialog { width:min(450px,94%); max-height:90dvh; padding:24px; color:var(--text) }
+dialog::backdrop { background:rgb(0 5 13 / .74) }
+dialog form { display:grid; gap:16px; grid-template-columns:minmax(0,1fr) }
+dialog h2 { font-size:1.2rem }
+dialog .footer { display:flex; flex-wrap:wrap; gap:12px; justify-content:flex-end; margin-top:4px }
+dialog .choices { display:flex; flex-wrap:wrap; gap:8px 24px }
+dialog .names { background:var(--field); border-radius:8px; padding:12px; max-height:9rem; overflow:auto; overflow-wrap:anywhere }
+dialog details { border-top:1px solid var(--line); padding-top:8px }
+dialog details summary { display:list-item; line-height:44px; color:var(--blue) }
+dialog details small { display:block; margin-top:6px }
+@media(max-width:1080px) {
+  .wrap { width:96% }
+  .table-wrap { padding-inline:4px }
+  th,td { padding:7px 5px }
+  th:last-child { width:146px }
+  td.date { white-space:normal }
+  td.date span { display:block }
+  th:nth-child(3) { width:14% }
+}
+@media(max-width:860px) {
+  .wrap { width:94% }
+  .filters { display:grid; grid-template-columns:1fr 1fr auto; align-items:end }
+  .search { grid-column:1/-1 }
+  .filters label { min-width:0 }
+  .filters select { min-width:0 }
+  .table-wrap { padding:0 }
+  table,tbody { display:block }
+  thead { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%) }
+  tbody tr { display:grid; grid-template-columns:44px minmax(0,1fr) auto; align-items:center; border-bottom:1px solid var(--line); padding:8px 15px 8px 4px }
+  td { display:block; border:0; padding:3px 0; grid-column:2/4 }
+  td:first-child { grid-area:1/1 }
+  td:nth-child(2) { grid-area:1/2; padding-right:10px }
+  td:nth-child(5) { grid-area:1/3; text-align:right }
+  td[data-label] { display:grid; grid-template-columns:5rem minmax(0,1fr); align-items:baseline; font-size:.9rem }
+  td[data-label]::before { content:attr(data-label); color:var(--soft); font: .83rem system-ui,"Microsoft YaHei",sans-serif }
+  td.date span { display:inline }
+  td .actions { gap:15px }
+  .band { padding:9px 14px }
+  .band .actions { gap:9px }
+  #pager { border:0 }
+}
+@media(max-width:600px) {
+  .bar { padding-block:9px }
+  .brand { gap:7px }
+  .brand svg { width:30px; height:30px }
+  .brand h1,.brand b { font-size:1.04rem }
+  .bar .actions { gap:0 }
+  .bar .button,.bar button { padding:6px 8px }
+  .bar svg:not(.logo) { display:none }
+  h2 { font-size:1.22rem }
+  .row .actions { gap:6px }
+  .row button { padding-inline:10px }
+  nav { margin-bottom:16px }
+  .filters { padding:14px; gap:8px; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto }
+  .tabs { gap:6px; margin-top:14px }
+  .tabs button { padding:6px 9px; font-size:.87rem; gap:5px }
+  .panel { margin-top:12px }
+  .filters select { font-size:.87rem; padding-inline:6px }
+  .filters button { padding-inline:10px }
+  .band { gap:4px }
+  .band .actions { width:100%; justify-content:space-between }
+  .band button { flex:1 }
+  .band .check { min-height:38px }
+  #pager { padding:11px 14px }
+  .row#pager .actions { justify-content:space-between; width:100% }
+  #unlock,dialog { padding:20px }
+}
+.metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-top:18px }
+.metric { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:17px 20px }
+.metric strong { display:block; margin:3px 0; font-size:1.8rem; line-height:1.35; overflow-wrap:anywhere }
+.metric:first-child strong,.metric:nth-child(3) strong { color:var(--accent) }
+#stats-panel .tabs { margin-top:0 }
+#stats-list { padding:0 20px }
+.rank-row { display:grid; grid-template-columns:3rem minmax(180px,2.7fr) repeat(4,minmax(0,1fr)); align-items:center;
+  border-top:1px solid var(--line); padding:13px 0; column-gap:10px; font-size:.94rem; overflow-wrap:anywhere }
+.rank-row.player { grid-template-columns:3rem minmax(0,1.5fr) 1fr 1fr minmax(180px,1.2fr) }
+.rank-row>span:nth-child(n+3) { text-align:right }
+.rank-row strong,.rank-row small { display:block }
+.rank-row .lead { color:var(--accent); font-weight:700 }
+.rank-head { color:var(--soft); font-size:.84rem }
+.rank-row .index { color:var(--soft) }
+.rank-row:nth-child(-n+4) .index { color:var(--accent); font-weight:700 }
+#stats-nav { padding:14px 20px; border-top:1px solid var(--line) }
+.hint { margin:12px 0 18px; max-width:78ch }
+.toolbar nav { flex:1 }
+#stats-state { padding:20px; color:var(--soft) }
+@media(max-width:760px) {
+  .metrics { grid-template-columns:1fr 1fr; gap:9px }
+  .metric { padding:13px }
+  .metric strong { font-size:1.5rem }
+  .rank-row,.rank-row.player { grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px 6px }
+  .rank-row.player { grid-template-columns:1fr 1fr 2fr }
+  .rank-head { display:none }
+  .rank-row .index { grid-column:1; grid-row:1; width:24px }
+  .rank-row>span:nth-child(2) { grid-column:1/-1; grid-row:1; margin-left:32px }
+  .rank-row>span:nth-child(n+3) { text-align:left }
+  .rank-row>span[data-field]::before { content:attr(data-field); display:block; color:var(--soft); font-size:.77rem; font-weight:400 }
+  #stats-list,#stats-nav { padding-inline:12px }
+}
+@media(max-width:600px) {
+  .toolbar { display:grid; grid-template-columns:1fr auto; gap:6px; margin:12px 0 17px }
+  .toolbar nav { gap:13px; margin:0 }
+  .toolbar nav button { font-size:.91rem; padding-inline:0; gap:4px }
+  .toolbar #refresh { padding:7px; min-width:42px }
+  .toolbar #refresh span { display:none }
+  #account-panel h2 { display:none }
+  #account-panel>.row { justify-content:end }
+  .tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px }
+  .tabs button { padding-inline:4px }
+  .tabs .count { padding-inline:3px; min-width:1.25rem }
+  .band:not(.has-selection) .actions:last-child { display:none }
+  .filters .search { font-size:0; gap:0 }
+  #message:not(:empty) { top:max(9px,env(safe-area-inset-top)); bottom:auto }
+  #stats-panel .tabs { width:100% }
+  #stats-panel .filters { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+  #stats-panel .hint { font-size:.82rem }
+  .metric small { font-size:.78rem }
+}
+@media(max-width:365px) {
+  .toolbar nav { gap:9px }
+  nav .count { display:none }
+  .rank-row { grid-template-columns:1fr 1fr }
+}
+@media(prefers-reduced-motion:reduce) { * { transition:none !important } }
 </style>
+</head>
 <body>
-<header><h1>ADX 谱库管理</h1><a href="/library">返回谱库</a></header>
-<form id="unlock"><label>管理员令牌<input id="secret" type="password" autocomplete="off" required></label><button>进入管理</button></form>
-<output id="message" role="status"></output>
-<main id="console" hidden>
-  <section>
-    <h2>注册设置</h2>
-    <form id="registration"><label class="check"><input id="registration-open" type="checkbox">开放自行注册</label><button>保存设置</button></form>
-  </section>
-  <section>
-    <h2>帐号与权限</h2>
-    <p>找回密码时请先核实玩家身份。填写临时密码并保存后，旧登录会失效。请私下交给本人，并提醒玩家登录谱库后点“修改密码”。</p>
-    <details><summary>创建账号</summary>
-      <form id="create-account">
-        <label>账号<input name="username" maxlength="64" required></label>
-        <label>初始密码<input name="password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required></label>
-        <label class="check"><input name="download" type="checkbox">下载</label>
-        <label class="check"><input name="upload" type="checkbox">直接上传</label>
-        <button>创建</button>
-      </form>
+<header>
+  <div class="wrap bar">
+    <div class="brand">
+      <svg class="logo" aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="17" stroke-opacity=".27"/><path d="M4 15A17 17 0 0 1 28 5M36 25A17 17 0 0 1 12 35M9 22h5l4-12 5 20 4-12 2 4h3"/></svg>
+      <h1><b>ADX</b>谱库管理</h1>
+    </div>
+    <div class="actions">
+      <a class="button plain" href="/library"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回谱库</a>
+      <button id="lock" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>锁定</button>
+    </div>
+  </div>
+</header>
+<div class="wrap">
+  <form id="unlock" class="panel">
+    <div><h2>进入管理后台</h2><p class="muted">审核账号、分配权限和处理谱面申请</p></div>
+    <label>管理员令牌<input id="secret" type="password" autocomplete="off" required></label>
+    <output role="alert"></output>
+    <button class="primary">进入管理</button>
+  </form>
+  <output id="message" role="status" aria-live="polite"></output>
+  <main id="console" hidden>
+    <div class="row toolbar">
+      <nav aria-label="管理内容">
+        <button id="account-tab" aria-pressed="true" aria-controls="account-panel">账号管理 <span class="count" id="pending-count"></span></button>
+        <button id="request-tab" aria-pressed="false" aria-controls="request-panel">谱面申请 <span class="count" id="review-count"></span></button>
+        <button id="stats-tab" aria-pressed="false" aria-controls="stats-panel">数据统计</button>
+      </nav>
+      <button id="refresh" class="plain" aria-label="刷新列表"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1.1 6M20 4v6h-6"/></svg><span>刷新列表</span></button>
+    </div>
+    <section id="account-panel">
+      <div class="row">
+        <h2>账号与权限</h2>
+        <div class="actions">
+          <button id="settings-open" aria-label="注册设置"><span id="reg-status" class="status"></span>注册设置</button>
+          <button id="create-open" class="primary"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>创建账号</button>
+        </div>
+      </div>
+      <div class="tabs" id="views" role="group" aria-label="按账号状态筛选"></div>
+      <section class="panel" aria-label="账号列表">
+        <div class="filters">
+          <label class="search">搜索
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+            <input id="filter" type="search" autocomplete="off" placeholder="账号或注册 IP">
+          </label>
+          <label>注册时间<select id="period">
+            <option value="0">全部时间</option><option value="1">最近 24 小时</option>
+            <option value="7">最近 7 天</option><option value="30">最近 30 天</option>
+          </select></label>
+          <label>现有权限<select id="granted">
+            <option value="">全部权限</option><option value="none">未授权</option><option value="download">有下载权限</option>
+            <option value="upload">有直接上传权限</option><option value="both">可上传和下载</option>
+          </select></label>
+          <button id="reset">重置</button>
+        </div>
+        <div class="band" id="batch-tools">
+          <div class="actions">
+            <label class="check"><input type="checkbox" id="check-all">全选本页</label>
+            <span id="selection" aria-live="polite"></span>
+          </div>
+          <div class="actions">
+            <button id="hide" disabled>隐藏待审批</button>
+            <button id="restore" hidden disabled>恢复显示</button>
+            <button id="authorize" class="primary" disabled>批量审核授权</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table aria-label="按注册时间从新到旧排列的账号">
+            <thead><tr>
+              <th scope="col" aria-label="选择"></th><th scope="col">账号</th>
+              <th scope="col" aria-sort="descending">注册时间 ↓ <small>北京</small></th>
+              <th scope="col">注册 IP</th><th scope="col">状态</th>
+              <th scope="col">谱库权限</th><th scope="col">操作</th>
+            </tr></thead>
+            <tbody id="account-list"></tbody>
+          </table>
+          <p id="empty" class="empty" hidden></p>
+        </div>
+        <div id="pager" class="row">
+          <span class="muted" id="page-info"></span>
+          <div class="actions">
+            <button id="prev">上一页</button><span class="muted" id="page-number"></span><button id="next">下一页</button>
+          </div>
+        </div>
+      </section>
+    </section>
+    <section id="request-panel" hidden>
+      <h2>谱面上传申请</h2>
+      <div id="request-list"></div>
+    </section>
+    <section id="stats-panel" hidden>
+      <div class="row">
+        <h2>联机与谱库统计</h2>
+        <select aria-label="统计时段" id="stats-days">
+          <option value="0">全部时间</option><option value="1">今天</option>
+          <option value="7">近 7 天</option><option value="30">近 30 天</option>
+        </select>
+      </div>
+      <div class="metrics" id="totals"></div>
+      <p class="muted hint" id="stats-since"></p>
+      <div class="tabs" id="stats-views" role="group" aria-label="统计维度">
+        <button data-key="charts" aria-pressed="true">按谱面</button>
+        <button data-key="players" aria-pressed="false">玩家局数</button>
+        <button data-key="names" aria-pressed="false">昵称合计</button>
+      </div>
+      <p class="muted hint" id="stats-hint"></p>
+      <section class="panel" aria-label="统计明细">
+        <div class="filters">
+          <label class="search">搜索明细
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+            <input type="search" id="stats-search" maxlength="100" placeholder="曲名或曲师">
+          </label>
+          <label>排序方式<select id="stats-order"></select></label>
+          <button id="stats-reset">重置筛选</button>
+        </div>
+        <div id="stats-state" role="status"></div>
+        <div id="stats-list" role="table" aria-label="统计明细"></div>
+        <div class="row" id="stats-nav">
+          <span class="muted" id="stats-count"></span>
+          <div class="actions">
+            <button id="stats-prev">上一页</button><span id="stats-page"></span><button id="stats-next">下一页</button>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+</div>
+<dialog id="settings" aria-labelledby="settings-title">
+  <form id="registration">
+    <h2 id="settings-title">注册设置</h2>
+    <label class="check"><input id="registration-open" type="checkbox">开放自行注册</label>
+    <p class="muted">同一 IP 在最近 24 小时内最多自行注册 5 个账号。管理员手动创建的账号不占名额。</p>
+    <output role="alert"></output>
+    <div class="footer"><button type="button" data-cancel>取消</button><button class="primary">保存设置</button></div>
+  </form>
+</dialog>
+<dialog id="create" aria-labelledby="create-title">
+  <form id="create-account">
+    <h2 id="create-title">创建账号</h2>
+    <label>账号<input name="username" autocomplete="off" maxlength="64" required></label>
+    <label>初始密码<input name="password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required></label>
+    <div class="choices">
+      <label class="check"><input name="download" type="checkbox">下载谱面</label>
+      <label class="check"><input name="upload" type="checkbox">直接上传</label>
+    </div>
+    <output role="alert"></output>
+    <div class="footer"><button type="button" data-cancel>取消</button><button class="primary">创建并启用</button></div>
+  </form>
+</dialog>
+<dialog id="edit" aria-labelledby="edit-title">
+  <form id="edit-account">
+    <h2 id="edit-title"></h2>
+    <p class="muted" id="edit-info"></p>
+    <label>账号状态<select id="status">
+      <option value="pending">待审批</option><option value="active">已审批</option><option value="disabled">已停用</option>
+    </select></label>
+    <div class="choices">
+      <label class="check"><input id="edit-download" type="checkbox">下载谱面</label>
+      <label class="check"><input id="edit-upload" type="checkbox">直接上传</label>
+    </div>
+    <details id="reset-password"><summary>重置密码</summary>
+      <label>临时密码（至少 10 个字符）<input id="password" type="password" minlength="10" maxlength="256" autocomplete="new-password"></label>
+      <small>先核实玩家身份。保存后旧登录会失效，请私下交给玩家并提醒其登录后修改密码。</small>
     </details>
-    <label>筛选账号<input id="filter" type="search"></label>
-    <div id="account-list"></div>
-  </section>
-  <section>
-    <h2>谱面上传申请</h2>
-    <button id="refresh">刷新列表</button>
-    <div id="request-list"></div>
-  </section>
-</main>
+    <output role="alert"></output>
+    <div class="footer"><button type="button" data-cancel>取消</button><button class="primary">保存更改</button></div>
+  </form>
+</dialog>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <form id="bulk">
+    <h2 id="confirm-title"></h2>
+    <div id="targets" class="names" tabindex="0"></div>
+    <p id="explain" class="muted"></p>
+    <div class="choices" id="permissions">
+      <label class="check"><input id="allow-download" type="checkbox" checked>下载谱面</label>
+      <label class="check"><input id="allow-upload" type="checkbox">直接上传</label>
+    </div>
+    <output role="alert"></output>
+    <div class="footer"><button type="button" data-cancel autofocus>取消</button><button id="apply" class="primary">确认授权</button></div>
+  </form>
+</dialog>
 <script>
-  const byId = id => document.getElementById(id);
-  const message = byId('message');
-  const accountStatus = { pending: '待审批', active: '启用', disabled: '停用' };
+'use strict';
+const byId = id => document.getElementById(id);
+const views = { pending: '待审批', active: '已审批', disabled: '已停用', hidden: '已隐藏', all: '全部可见' };
   const requestStatus = { pending: '待审核', approved: '已通过，等待申请人上传', publishing: '发布中',
     published: '已发布', rejected: '已驳回' };
   const source = { pc: '外部谱库', server: '服务器' };
   let token = '';
   let accounts = [];
 
-  async function call(path, options = {}) {
-    const response = await fetch('/api/admin' + path, { ...options,
-      headers: { ...options.headers, Authorization: 'Bearer ' + token } });
-    if (!response.ok) throw new Error((await response.json()).error || `请求失败 (${response.status})`);
-    return response;
-  }
-
-  function change(path, method, value) {
-    return call(path, { method, body: JSON.stringify(value), headers: { 'Content-Type': 'application/json' } });
-  }
-
-  function element(tag, value) {
-    const node = document.createElement(tag);
-    node.textContent = value;
-    return node;
-  }
-
-  function labeled(text, input, check = false) {
-    const label = element('label', '');
-    if (check) label.className = 'check';
-    if (check) label.append(input, document.createTextNode(text));
-    else label.append(document.createTextNode(text), input);
-    return label;
-  }
-
-  function permission(form, text, checked) {
-    const field = document.createElement('input');
-    field.type = 'checkbox';
-    field.checked = checked;
-    form.append(labeled(text, field, true));
-    return field;
-  }
-
-  function renderAccounts() {
-    const list = byId('account-list');
-    const filter = byId('filter').value.trim().toLocaleLowerCase();
-    list.replaceChildren();
-    for (const account of accounts.filter(item => item.username.toLocaleLowerCase().includes(filter))) {
-      const form = document.createElement('form');
-      const status = document.createElement('select');
-      for (const [value, label] of Object.entries(accountStatus)) {
-        const option = element('option', label);
-        option.value = value;
-        status.append(option);
-      }
-      status.value = account.status;
-      form.append(element('strong', account.username), labeled('状态', status));
-      const download = permission(form, '下载', account.download);
-      const upload = permission(form, '直接上传', account.upload);
-      const password = document.createElement('input');
-      password.type = 'password';
-      password.minLength = 10;
-      password.maxLength = 256;
-      password.autocomplete = 'new-password';
-      const button = element('button', '保存');
-      form.append(labeled('重置为临时密码（可选）', password), button);
-      form.addEventListener('submit', async event => {
-        event.preventDefault();
-        button.disabled = true;
-        try {
-          const payload = { status: status.value, download: download.checked, upload: upload.checked };
-          if (password.value) payload.password = password.value;
-          await change('/accounts/' + encodeURIComponent(account.username), 'PATCH', payload);
-          await refresh();
-          message.textContent = `已更新 ${account.username}`;
-        } catch (error) {
-          message.textContent = error.message;
-        } finally { button.disabled = false; }
-      });
-      list.append(form);
-    }
-  }
-
-  function action(text, onClick) {
-    const button = element('button', text);
-    button.type = 'button';
-    button.addEventListener('click', async () => {
-      const group = [...button.parentElement.querySelectorAll('button')];
-      group.forEach(control => { control.disabled = true; });
-      try { await onClick(); }
-      catch (error) { message.textContent = error.message; }
-      finally { group.forEach(control => { control.disabled = false; }); }
+const zone = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const pageSize = 50;
+let view = 'pending', page = 0, visible = [], registrationOpen = false;
+let selection = new Set(), editing = null, batch = null, noticeTimer, refreshId = 0;
+const stateOf = item => item.hidden ? 'hidden' : item.status;
+const element = (tag, value = '', cls = '') => {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  if (cls) node.className = cls;
+  return node;
+};
+function notify(text, error = false) {
+  const output = byId('message');
+  output.classList.toggle('error', error);
+  output.textContent = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { output.textContent = ''; }, error ? 9000 : 4200);
+}
+async function call(path, method = 'GET', value) {
+  const headers = new Headers();
+  headers.set('Authorization', 'Bearer ' + token);
+  if (value) headers.set('Content-Type', 'application/json');
+  const response = await fetch('/api/admin' + path, { method, body: JSON.stringify(value), headers,
+    cache: 'no-store', redirect: 'error' });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw new Error(data?.error || '请求失败 (' + response.status + ')');
+  return data;
+}
+function button(text, onClick, cls = '') {
+  const node = element('button', text, cls);
+  node.type = 'button';
+  node.addEventListener('click', onClick);
+  return node;
+}
+function buildViews() {
+  const group = byId('views');
+  for (const [key, title] of Object.entries(views)) {
+    const node = button(title, () => {
+      // Clicking the current group folds it back to the pending queue.
+      view = view === key && key !== 'pending' ? 'pending' : key;
+      renderAccounts(0);
     });
-    return button;
+    node.dataset.key = key;
+    node.setAttribute('aria-controls', 'account-list');
+    node.append(element('span', '', 'count'));
+    group.append(node);
   }
-
-  function renderRequests(requests) {
-    const list = byId('request-list');
-    list.replaceChildren();
-    if (!requests.length) list.append(element('p', '暂无上传申请。'));
-    for (const ticket of requests) {
-      const row = element('article', '');
-      const details = element('div', '');
-      details.append(element('strong', ticket.title), element('p',
-        `${ticket.account} · ${ticket.artist || '未知作者'} · ${(ticket.bytes / 1048576).toFixed(2)} MiB · ${requestStatus[ticket.status]}`),
-      element('p', Object.entries(ticket.levels).map(([slot, level]) => `槽位 ${slot} ${level}`).join(' / ')),
+}
+function matches(a, query, after, permission) {
+  if (view === 'all' ? a.hidden : stateOf(a) !== view) return false;
+  if (after && a.registeredAt <= after) return false;
+  if (query && !a.username.toLowerCase().includes(query) && !(a.registrationIp || '').toLowerCase().includes(query)) return false;
+  if (permission === 'none') return !a.download && !a.upload;
+  if (permission === 'both') return a.download && a.upload;
+  return !permission || a[permission];
+}
+function updateSelection() {
+  const rows = visible.filter(item => item.status !== 'disabled');
+  const checked = rows.filter(item => selection.has(item.id));
+  const all = byId('check-all');
+  all.disabled = !rows.length;
+  all.checked = !!rows.length && rows.length === checked.length;
+  all.indeterminate = checked.length > 0 && !all.checked;
+  byId('selection').textContent = '已选 ' + checked.length + ' 个账号';
+  byId('batch-tools').hidden = view === 'disabled';
+  byId('batch-tools').classList.toggle('has-selection', checked.length > 0);
+  byId('authorize').hidden = view === 'hidden';
+  byId('authorize').disabled = !checked.length;
+  byId('authorize').textContent = view === 'active' ? '批量授权' : '批量审核授权';
+  byId('hide').hidden = !['pending','all'].includes(view);
+  byId('hide').disabled = !checked.length || checked.some(a => a.status !== 'pending');
+  byId('restore').hidden = view !== 'hidden';
+  byId('restore').disabled = !checked.length;
+  for (const input of byId('account-list').querySelectorAll('input[type=checkbox]')) {
+    input.checked = selection.has(Number(input.value));
+    input.closest('tr').classList.toggle('selected', input.checked);
+  }
+}
+function accountRow(item) {
+  const tr = element('tr');
+  const col = (value = '', cls = '', label = '') => {
+    const td = element('td', value, cls);
+    if (label) td.dataset.label = label;
+    tr.append(td);
+    return td;
+  };
+  const mark = col();
+  if (item.status !== 'disabled') {
+    const label = element('label', '', 'pick');
+    const check = element('input');
+    check.type = 'checkbox';
+    check.value = item.id;
+    check.setAttribute('aria-label', '选择 ' + item.username);
+    check.addEventListener('change', () => {
+      if (check.checked) selection.add(item.id);
+      else selection.delete(item.id);
+      updateSelection();
+    });
+    label.append(check);
+    mark.append(label);
+  }
+  col().append(element('strong', item.username));
+  const [date, clock] = zone.format(item.registeredAt).split(' ');
+  const time = element('time', date + ' ');
+  time.dateTime = new Date(item.registeredAt).toISOString();
+  time.append(element('span', clock, 'muted'));
+  col('', 'date', '注册时间').append(time);
+  col(item.registrationIp || '未记录', 'ip', '注册 IP');
+  const state = stateOf(item);
+  col().append(element('span', views[state], 'status ' + state));
+  const rights = [item.download && '下载', item.upload && '直接上传'].filter(Boolean);
+  col(rights.join(' · ') || '未授权', rights.length ? '' : 'muted', '谱库权限');
+  const controls = element('div', '', 'actions');
+  if (item.hidden) {
+    controls.append(button('恢复显示', () => review('restore', [item]), 'link good'));
+  } else {
+    if (item.status === 'pending') controls.append(button('审核', () => review('authorize', [item]), 'link good'));
+    controls.append(button('管理', () => edit(item), 'link'));
+  }
+  col().append(controls);
+  return tr;
+}
+function renderAccounts(targetPage = page) {
+  selection.clear();
+  const query = byId('filter').value.trim().normalize('NFKC').toLowerCase();
+  const days = Number(byId('period').value);
+  const after = days ? Date.now() - days * 86400000 : 0;
+  const permission = byId('granted').value;
+  const found = accounts.filter(item => matches(item, query, after, permission));
+  const pages = Math.max(1, Math.ceil(found.length / pageSize));
+  page = Math.min(pages - 1, Math.max(0, targetPage));
+  visible = found.slice(page * pageSize, (page + 1) * pageSize);
+  const counts = { pending:0, active:0, hidden:0, disabled:0, all:0 };
+  for (const item of accounts) {
+    counts[stateOf(item)]++;
+    if (!item.hidden) counts.all++;
+  }
+  for (const node of byId('views').children) {
+    node.setAttribute('aria-pressed', String(node.dataset.key === view));
+    node.lastElementChild.textContent = counts[node.dataset.key];
+  }
+  byId('pending-count').textContent = counts.pending;
+  byId('account-list').replaceChildren(...visible.map(accountRow));
+  byId('empty').hidden = !!found.length;
+  byId('empty').textContent = query || days || permission ? '没有符合筛选条件的账号，请调整筛选或重置。'
+    : view === 'pending' ? '暂无待审批账号' : '当前列表为空';
+  byId('page-info').textContent = '共 ' + found.length + ' 个账号 · 按注册时间从新到旧';
+  byId('page-number').textContent = (page + 1) + ' / ' + pages;
+  byId('prev').disabled = page === 0;
+  byId('next').disabled = page + 1 >= pages;
+  byId('prev').parentElement.hidden = pages === 1;
+  updateSelection();
+}
+function resetFilters() {
+  byId('filter').value = '';
+  byId('period').value = '0';
+  byId('granted').value = '';
+  renderAccounts(0);
+}
+function edit(item) {
+  editing = item;
+  byId('edit-title').textContent = '管理账号 · ' + item.username;
+  byId('edit-info').textContent = zone.format(item.registeredAt) + ' 注册 · IP ' + (item.registrationIp || '未记录');
+  byId('status').value = item.status;
+  byId('edit-download').checked = item.download;
+  byId('edit-upload').checked = item.upload;
+  byId('password').value = '';
+  byId('reset-password').open = false;
+  byId('edit').showModal();
+}
+function review(action, items) {
+  if (!items.length) return;
+  const count = items.filter(item => item.status === 'pending').length;
+  const verb = { authorize: count ? '审核并授权' : '追加授权', hide: '隐藏', restore: '恢复显示' }[action];
+  batch = { action, targets: items.map(({ id, status }) => ({ id, status })) };
+  byId('confirm-title').textContent = verb + ' · ' + items.length + ' 个账号';
+  byId('targets').textContent = items.map(item => item.username).join('、');
+  byId('permissions').hidden = action !== 'authorize';
+  byId('allow-download').checked = true;
+  byId('allow-upload').checked = false;
+  byId('explain').textContent = action === 'authorize'
+    ? (count ? '将通过 ' + count + ' 个待审批账号。' : '') + '只添加勾选的权限，保留原有权限。'
+    : action === 'hide' ? '账号仍待审批，权限不变。之后可在“已隐藏”中恢复显示。'
+    : '账号将重新出现在待审批列表，权限不变。';
+  byId('apply').textContent = '确认' + (action === 'authorize' ? '授权' : verb);
+  byId('confirm').showModal();
+}
+function renderRequests(requests) {
+  const list = byId('request-list');
+  list.replaceChildren();
+  byId('review-count').textContent = requests.filter(r => r.status === 'pending').length;
+  if (!requests.length) list.append(element('p', '暂无上传申请。', 'empty'));
+  for (const ticket of requests) {
+    const row = element('article');
+    const details = element('div');
+    details.append(element('strong', ticket.title), element('p',
+      [ticket.account, ticket.artist || '未知作者', (ticket.bytes / 1048576).toFixed(2) + ' MiB', requestStatus[ticket.status]].join(' · ')),
+      element('p', Object.entries(ticket.levels).map(([slot, level]) => '槽位 ' + slot + ' ' + level).join(' / ')),
       element('small', ticket.filename));
-      if (ticket.note) details.append(element('small', ticket.note));
-      if (ticket.source) details.append(element('p', '已发布到 ' + source[ticket.source]));
-      row.append(details);
-      if (ticket.status === 'pending') {
-        const buttons = element('div', '');
-        buttons.className = 'actions';
-        for (const [value, text] of [['approve', '通过审核'], ['reject', '驳回']]) {
-          buttons.append(action(text, async () => {
-            await change('/upload-requests/' + ticket.id, 'PATCH', { action: value });
-            await refresh();
-            message.textContent = value === 'approve' ? '信息审核通过，等待申请人上传 ZIP。' : '申请已驳回。';
-          }));
-        }
-        row.append(buttons);
+    if (ticket.note) details.append(element('p', ticket.note));
+    if (ticket.source) details.append(element('p', '已发布到 ' + source[ticket.source]));
+    row.append(details);
+    if (ticket.status === 'pending') {
+      const controls = element('div', '', 'actions');
+      for (const [value, text] of [['approve', '通过审核'], ['reject', '驳回']]) {
+        controls.append(button(text, async () => {
+          for (const b of controls.children) b.disabled = true;
+          try {
+            await call('/upload-requests/' + ticket.id, 'PATCH', { action:value });
+            await afterSave(value === 'approve' ? '已通过，等待申请人上传 ZIP。' : '已驳回上传申请。');
+          } catch (error) {
+            for (const b of controls.children) b.disabled = false;
+            notify(error.message, true);
+          }
+        }, value === 'approve' ? 'primary' : ''));
       }
-      list.append(row);
+      row.append(controls);
     }
+    list.append(row);
   }
-
-  async function refresh() {
-    const [userResponse, requestResponse] = await Promise.all([call('/accounts'), call('/upload-requests')]);
-    const state = await userResponse.json();
-    accounts = state.accounts;
-    byId('registration-open').checked = state.registrationOpen;
-    renderAccounts();
-    renderRequests((await requestResponse.json()).requests);
+}
+async function refresh() {
+  const id = ++refreshId;
+  const [state, queue] = await Promise.all([call('/accounts'), call('/upload-requests')]);
+  if (id !== refreshId) return;
+  accounts = state.accounts;
+  registrationOpen = state.registrationOpen;
+  byId('reg-status').className = 'status ' + (registrationOpen ? 'active' : 'disabled');
+  byId('reg-status').textContent = registrationOpen ? '开放中' : '已关闭';
+  renderAccounts();
+  renderRequests(queue.requests);
+}
+async function afterSave(success) {
+  selection.clear();
+  updateSelection();
+  try { await refresh(); notify(success); }
+  catch { notify(success + ' 列表未能刷新，请点击“刷新列表”。', true); }
+}
+function submit(id, save) {
+  const form = byId(id);
+  const dialog = form.closest('dialog');
+  const error = form.querySelector('output');
+  const controls = [...form.querySelectorAll('button')];
+  const primary = form.querySelector('button.primary');
+  if (dialog) {
+    form.querySelector('[data-cancel]').onclick = () => dialog.close();
+    dialog.addEventListener('cancel', event => { if (primary.disabled) event.preventDefault(); });
+    dialog.addEventListener('close', () => { form.reset(); error.textContent = ''; });
   }
-
-  byId('unlock').addEventListener('submit', async event => {
+  form.addEventListener('submit', async event => {
     event.preventDefault();
-    const form = event.currentTarget;
-    token = byId('secret').value.trim();
+    if (primary.disabled) return;
+    error.textContent = '';
+    const title = primary.textContent;
+    primary.textContent = '处理中…';
+    for (const item of controls) item.disabled = true;
     try {
-      await refresh();
-      form.reset();
-      form.hidden = true;
-      byId('console').hidden = false;
-      message.textContent = '';
-    } catch (error) {
-      token = '';
-      message.textContent = error.message;
+      const success = await save(form);
+      if (dialog) dialog.close();
+      if (success) await afterSave(success);
+    } catch (e) {
+      error.textContent = e.message;
+    } finally {
+      primary.textContent = title;
+      for (const item of controls) item.disabled = false;
     }
   });
-  byId('registration').addEventListener('submit', async event => {
-    event.preventDefault();
-    try {
-      await change('/registration', 'PATCH', { open: byId('registration-open').checked });
-      message.textContent = '注册设置已保存。';
-    } catch (error) { message.textContent = error.message; }
+}
+submit('unlock', async form => {
+  token = byId('secret').value.trim();
+  try { await refresh(); }
+  catch (error) { token = ''; throw error; }
+  form.reset();
+  form.hidden = true;
+  byId('console').hidden = false;
+  byId('lock').hidden = false;
+  byId('filter').focus({ preventScroll:true });
+});
+submit('registration', async () => {
+  await call('/registration','PATCH',{ open:byId('registration-open').checked });
+  return '注册设置已保存。';
+});
+submit('create-account', async form => {
+  const data = new FormData(form);
+  await call('/accounts','POST',{ username:data.get('username'), password:data.get('password'),
+    download:data.has('download'), upload:data.has('upload') });
+  view = 'active';
+  resetFilters();
+  return '账号已创建并启用。';
+});
+submit('edit-account', async () => {
+  const payload = { status:byId('status').value, download:byId('edit-download').checked, upload:byId('edit-upload').checked };
+  if (byId('reset-password').open && byId('password').value) payload.password = byId('password').value;
+  await call('/accounts/' + encodeURIComponent(editing.username),'PATCH',payload);
+  return '已更新 ' + editing.username + (payload.password ? '，旧登录已失效。' : '。');
+});
+submit('bulk', async () => {
+  const payload = { ...batch };
+  if (payload.action === 'authorize') {
+    payload.download = byId('allow-download').checked;
+    payload.upload = byId('allow-upload').checked;
+    if (!payload.download && !payload.upload) throw new Error('请至少选择一项权限。');
+  }
+  const result = await call('/accounts/batch','POST',payload);
+  return ({ authorize:'已授权 ', hide:'已隐藏 ', restore:'已恢复显示 ' })[payload.action] + result.updated + ' 个账号。';
+});
+for (const action of ['authorize','hide','restore']) {
+  byId(action).onclick = () => review(action, visible.filter(a => selection.has(a.id)));
+}
+const statsModes = {
+  charts: { hint:'同一谱面文件和音乐在不同来源合并统计。曲目搜索只筛选下方明细。', query:'曲名或曲师',
+    sort:{ plays:'游玩人次最多', downloads:'谱库下载最多', rounds:'联机局数最多', packages:'房间发包最多' }},
+  players: { hint:'每次进房单独统计。原房重连沿用记录，退房再进会新增一条。同名玩家可通过编号区分。', query:'玩家昵称',
+    sort:{ rounds:'联机局数最多', lastAt:'最近完赛优先' }},
+  names: { hint:'合并昵称完全相同的记录，可能包含不同玩家。进房次数只统计至少完赛过一局的记录。', query:'玩家昵称',
+    sort:{ rounds:'联机局数最多', lastAt:'最近完赛优先' }}
+};
+let statsView = 'charts', statsOffset = 0, statsRequest = 0, statsTimer;
+const number = n => n.toLocaleString('zh-CN');
+function statsMode(mode) {
+  statsView = mode;
+  for (const node of byId('stats-views').children) node.setAttribute('aria-pressed', String(node.dataset.key === mode));
+  const config = statsModes[mode];
+  byId('stats-hint').textContent = config.hint;
+  byId('stats-search').value = '';
+  byId('stats-search').placeholder = config.query;
+  byId('stats-order').replaceChildren(...Object.entries(config.sort).map(([key,title]) => new Option(title,key)));
+  loadStats(0);
+}
+function renderStats(data) {
+  const { totals, items, total, limit, offset, view, since } = data;
+  const charts = view === 'charts';
+  const names = view === 'names';
+  const order = byId('stats-order').value;
+  const blocks = [
+    ['谱库下载',totals.downloads,'含 ' + number(totals.oss) + ' 次 OSS 已确认下载'],
+    ['房间发包',totals.packages,'仅计房间发送的完整谱包'],
+    ['游玩人次',totals.plays,'每人每局完赛计 1 次'],
+    ['联机局数',totals.rounds,'多人开局且有人完赛']
+  ];
+  byId('totals').replaceChildren(...blocks.map(([label,value,note]) => {
+    const block = element('div', '', 'metric');
+    block.append(element('span', label),element('strong',number(value)),element('small',note));
+    return block;
+  }));
+  byId('stats-since').textContent = '从 ' + zone.format(since) + ' 开始记录，按北京时间汇总。房间发包与谱库下载分开计算。';
+  const header = charts ? ['#','谱面','谱库下载','房间发包','游玩人次','联机局数']
+    : ['#','玩家昵称',names ? '进房次数' : '服务器','联机局数','最近完赛'];
+  const fields = charts ? ['','','downloads','packages','plays','rounds'] : ['','','','rounds','lastAt'];
+  const list = byId('stats-list');
+  const makeRow = (values, sub, heading=false) => {
+    const node = element('div', '', 'rank-row' + (charts ? '' : ' player') + (heading ? ' rank-head' : ''));
+    node.setAttribute('role','row');
+    for (const [idx,value] of values.entries()) {
+      const col = element('span');
+      col.setAttribute('role',heading ? 'columnheader' : 'cell');
+      if (idx === 1 && !heading) {
+        col.append(element('strong',value));
+        if (sub) col.append(element('small',sub));
+      } else col.textContent = typeof value === 'number' ? number(value) : value;
+      if (!idx) col.className = 'index';
+      if (idx >= 2 && !heading) col.dataset.field = header[idx];
+      if (fields[idx] === order) col.className = 'lead';
+      node.append(col);
+    }
+    return node;
+  };
+  const rows = items.map((item,index) => {
+    const rank = index + 1 + offset;
+    if (charts) return makeRow([rank,item.title || '未命名谱面',item.downloads,item.packages,item.plays,item.rounds],
+      [item.artist, item.ref].filter(Boolean).join(' · '));
+    return makeRow([rank,item.name,names ? item.sessions : item.server === 'main' ? '主服' : 'Cloudflare',
+      item.rounds,zone.format(item.lastAt)], names ? '' : '进房编号 ' + item.ref);
   });
-  byId('create-account').addEventListener('submit', async event => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const button = form.querySelector('button');
-    button.disabled = true;
-    try {
-      await change('/accounts', 'POST', { username: data.get('username'), password: data.get('password'),
-        download: data.has('download'), upload: data.has('upload') });
-      form.reset();
-      await refresh();
-      message.textContent = '账号已创建。';
-    } catch (error) { message.textContent = error.message; }
-    finally { button.disabled = false; }
-  });
-  byId('filter').addEventListener('input', renderAccounts);
-  byId('refresh').addEventListener('click', () => refresh().catch(error => { message.textContent = error.message; }));
+  list.replaceChildren(makeRow(header,'',true), ...rows);
+  list.hidden = !rows.length;
+  byId('stats-state').hidden = !!rows.length;
+  byId('stats-state').textContent = byId('stats-search').value ? '没有匹配的统计记录。' : '所选时段暂无记录。';
+  byId('stats-nav').hidden = !rows.length;
+  byId('stats-count').textContent = '共 ' + number(total) + ' 条记录';
+  byId('stats-page').textContent = (1 + Math.floor(offset / limit)) + ' / ' + Math.ceil(total / limit);
+  byId('stats-prev').disabled = !offset;
+  byId('stats-next').disabled = offset + limit >= total;
+  byId('stats-prev').parentElement.hidden = total <= limit;
+  byId('stats-prev').onclick = () => loadStats(offset-limit,true);
+  byId('stats-next').onclick = () => loadStats(offset+limit,true);
+}
+async function loadStats(offset=0,scroll=false) {
+  clearTimeout(statsTimer);
+  const id = ++statsRequest;
+  const params = new URLSearchParams({ view:statsView, offset, days:byId('stats-days').value,
+    sort:byId('stats-order').value, q:byId('stats-search').value.trim() });
+  const state = byId('stats-state');
+  state.hidden = false;
+  state.textContent = '正在读取统计…';
+  byId('stats-list').hidden = byId('stats-nav').hidden = true;
+  try {
+    const data = await call('/statistics?' + params);
+    if (id !== statsRequest) return;
+    statsOffset = offset;
+    renderStats(data);
+    if (scroll) byId('stats-views').scrollIntoView({block:'start'});
+  } catch (error) {
+    if (id !== statsRequest) return;
+    byId('totals').replaceChildren();
+    byId('stats-since').textContent = '';
+    state.textContent = error.message + ' 请刷新重试。';
+  }
+}
+for (const node of byId('stats-views').children) node.onclick = () => statsMode(node.dataset.key);
+byId('stats-search').oninput = () => {
+  statsRequest++;
+  clearTimeout(statsTimer);
+  statsTimer = setTimeout(() => loadStats(),250);
+};
+byId('stats-reset').onclick = () => {
+  byId('stats-days').value = '0';
+  statsMode(statsView);
+};
+for (const id of ['stats-order','stats-days']) byId(id).onchange = () => loadStats();
+const areas = ['account','request','stats'];
+for (const area of areas) {
+  byId(area + '-tab').onclick = () => {
+    notify('');
+    for (const item of areas) {
+      byId(item + '-panel').hidden = area !== item;
+      byId(item + '-tab').setAttribute('aria-pressed', String(area === item));
+    }
+    selection.clear();
+    updateSelection();
+    if (area === 'stats') {
+      if (!byId('stats-order').options.length) statsMode('charts');
+      else loadStats(statsOffset);
+    }
+  };
+}
+byId('settings-open').onclick = () => {
+  byId('registration-open').checked = registrationOpen;
+  byId('settings').showModal();
+};
+byId('create-open').onclick = () => byId('create').showModal();
+byId('filter').oninput = () => renderAccounts(0);
+for (const id of ['period','granted']) byId(id).onchange = () => renderAccounts(0);
+byId('reset').onclick = resetFilters;
+byId('check-all').onchange = event => {
+  selection = new Set(event.target.checked ? visible.filter(a => a.status !== 'disabled').map(a => a.id) : []);
+  updateSelection();
+};
+for (const [id, delta] of [['next',1],['prev',-1]]) byId(id).onclick = () => {
+  renderAccounts(page + delta);
+  byId('views').scrollIntoView({block:'start'});
+};
+byId('refresh').onclick = async event => {
+  const current = event.currentTarget;
+  current.disabled = true;
+  try {
+    if (!byId('stats-panel').hidden) await loadStats(statsOffset);
+    else { await refresh(); notify('列表已刷新。'); }
+  }
+  catch (error) { notify(error.message, true); }
+  finally { current.disabled = false; }
+};
+byId('lock').onclick = () => {
+  token = '';
+  location.reload();
+};
+buildViews();
 </script>
+</body>
+</html>

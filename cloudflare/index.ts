@@ -1,9 +1,9 @@
 import type { Env } from "../src/common.ts";
-import rooms, { GameRoom, RoomDirectory } from "../src/index.ts";
+import rooms, { GameRoom as BaseRoom, RoomDirectory } from "../src/index.ts";
 import { errorResponse, HttpError, isHash, json, limit, readBytes, readJson, sha } from "../src/common.ts";
 import { attach, linked, matchRoute, pcLinked, requestLibrary, requestMatch } from "./link.ts";
 import { linkRoute, routed } from "./paths.mjs";
-export { GameRoom, RoomDirectory };
+export { RoomDirectory };
 export { LibraryLink } from "./link.ts";
 export { routed } from "./paths.mjs";
 
@@ -29,6 +29,51 @@ function accountHeaders(request: Request) {
   return headers;
 }
 
+async function signMessage(secret: string, domain: string, body: Uint8Array) {
+  const encoder = new TextEncoder();
+  const prefix = encoder.encode(domain);
+  const buffer = new Uint8Array(prefix.length + body.length);
+  buffer.set(prefix);
+  buffer.set(body, prefix.length);
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, buffer));
+  return [...mac].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+
+// Optional statistics use the same outbound-only transport, with a dedicated key.
+// This route is not part of the public forwarding allowlist.
+export class GameRoom extends BaseRoom {
+  constructor(ctx: DurableObjectState, env: Env) {
+    const secret = env.ROOM_STATS_KEY;
+    const enabled = env.LIBRARY_ORIGIN && isHash(secret) &&
+      ![env.LIBRARY_LINK_KEY, env.ROOM_READ_KEY, env.PC_LINK_KEY, env.REGISTRATION_FORWARD_KEY].includes(secret);
+    super(ctx, env, enabled ? async body => {
+      const origin = libraryOrigin(env);
+      if (!origin) return false;
+      const bytes = new TextEncoder().encode(body);
+      const proof = await signMessage(secret, "adx-room-stats-v1\n", bytes);
+      const result = await requestLibrary(env, origin, "/api/bridge/room-stats", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-ADX-Room-Stats": proof },
+        body: bytes, redirect: "manual"
+      });
+      await result.body?.cancel();
+      return result.ok;
+    } : undefined);
+  }
+}
+
+// The edge builds this proof itself. Never copy a caller's forwarding headers to the gateway.
+async function registrationProof(request: Request, body: Uint8Array, env: Env) {
+  const secret = env.REGISTRATION_FORWARD_KEY;
+  const ip = request.headers.get("CF-Connecting-IP") ?? "";
+  if (!isHash(secret) || [env.ROOM_READ_KEY, env.LIBRARY_LINK_KEY, env.PC_LINK_KEY, env.ROOM_STATS_KEY].includes(secret) ||
+      !/^[0-9a-fA-F:.]{2,45}$/.test(ip)) {
+    throw new HttpError(503, "暂时无法确认注册来源，请改用主服注册。");
+  }
+  const now = Date.now();
+  return `v1;${now};${ip};${await signMessage(secret, `adx-register-v1\n${now}\n${ip}\n`, body)}`;
+}
+
 async function forward(request: Request, url: URL, env: Env) {
   const origin = libraryOrigin(env);
   if (!origin) throw new HttpError(404, "This server provides rooms only.");
@@ -44,7 +89,11 @@ async function forward(request: Request, url: URL, env: Env) {
   const headers = accountHeaders(request);
   // Preserve a fixed body length for the authenticated ZIP endpoint even after a Pages binding.
   let body: BodyInit | null = hasBody ? request.body : null;
-  if (hasBody && body && (!file || !length)) body = await readBytes(request.body, max);
+  if (url.pathname === "/api/accounts/register") {
+    const bytes = await readBytes(request.body, max);
+    headers.set("X-ADX-Registration", await registrationProof(request, bytes, env));
+    body = bytes;
+  } else if (hasBody && body && (!file || !length)) body = await readBytes(request.body, max);
   const upstream = await requestLibrary(env, origin, url.pathname + url.search, {
     method, headers, body, redirect: "manual", cache: "no-store"
   });

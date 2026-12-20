@@ -2,6 +2,8 @@
 
 import json
 import hashlib
+import hmac
+import ipaddress
 import os
 import secrets
 import socket
@@ -10,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
@@ -48,6 +51,10 @@ def run(root):
                ADX_ROOM_READ_KEY=room_read,
                ADX_PC_STORAGE_SECRET=pc_secret, ADX_STORAGE_SECRET=storage_secret, ADX_TLS_CERT="", ADX_TLS_KEY="", ADX_DOWNLOAD_BPS="0",
                ADX_OSS_BUCKET="", ADX_OSS_ROLE="", ADX_APK_DIR=str(state / "downloads"))
+    registration_key = secrets.token_hex(32)
+    env["ADX_REGISTRATION_FORWARD_KEY"] = registration_key
+    stats_key = secrets.token_hex(32)
+    env["ADX_ROOM_STATS_KEY"] = stats_key
     processes = []
 
     def spawn(args, env=env):
@@ -61,7 +68,7 @@ def run(root):
             process.wait(timeout=12)
 
     def call(path, body=None, authorized=True, player=None, method=None, authorization=None, cookie=None, package_id=None,
-             byte_range=None, room_key=None):
+             byte_range=None, room_key=None, registration=None):
         bearer = authorization or (token if authorized else None)
         headers = {"Authorization": "Bearer " + bearer} if bearer else {}
         if isinstance(body, dict):
@@ -75,6 +82,8 @@ def run(root):
             headers["X-Chart-Package"] = package_id
         if room_key:
             headers["X-ADX-Room-Read"] = room_key
+        if registration is not None:
+            headers.update(registration)
         if byte_range is not None:
             headers["Range"] = byte_range
         req = Request(f"http://127.0.0.1:{gateway_port}{path}", headers=headers, data=body, method=method)
@@ -236,7 +245,8 @@ def run(root):
         pc_id = json.loads(payload)["id"]
         assert json.loads(payload)["hasCover"]
         assert (state / "pc" / "uploads" / (pc_id + ".zip")).read_bytes() == body
-        assert call(f"{catalog}/{pc_id}/download?source=pc")[2] == body
+        _, headers, content = call(f"{catalog}/{pc_id}/download?source=pc")
+        assert content == body and "X-ADX-Chart-Stats" not in headers
         activity_path = state / "pc" / "logs" / "activity.sqlite3"
 
         def wait_for_events(path, check):
@@ -407,6 +417,68 @@ def run(root):
         renewed = start_session(chosen)
         assert renewed["account"] == first["account"] and call(catalog, authorization=renewed["token"])[0] == 200
         print("Admin reset, self-service change, invalid input, old session revocation and preserved permissions: OK")
+
+        # One registration from the same address predates the restart and is now disabled.
+        call("/api/admin/registration", {"open": True}, method="PATCH", authorization=admin_token)
+        loopback = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+        register, batch = "/api/accounts/register", admin + "/batch"
+
+        def edge_headers(record, ip):
+            now = int(time.time() * 1000)
+            msg = f"adx-register-v1\n{now}\n{ip}\n".encode() + json.dumps(record).encode()
+            mac = hmac.new(registration_key.encode(), msg, hashlib.sha256).hexdigest()
+            return {"X-ADX-Registration": f"v1;{now};{ip};{mac}"}
+
+        for idx in range(4):
+            record = dict(username=f"batch-{idx}", password=first_pass)
+            proof = edge_headers(record, "::ffff:" + loopback) if idx == 3 else {"X-Forwarded-For": "2001:db8::19"}
+            result = json.loads(call(register, record, authorized=False, registration=proof)[2])["account"]
+            assert "registrationIp" not in result and "id" not in result and "hidden" not in result
+        other_ip = dict(username="separate", password=first_pass)
+        rejected(429, register, body=other_ip, authorized=False, registration={"CF-Connecting-IP": "2001:db8::23"})
+        rejected(400, register, body=other_ip, authorized=False, registration=edge_headers(record, "2001:db8::23"))
+        assert call(register, other_ip, authorized=False, registration=edge_headers(other_ip, "2001:db8::23"))[0] == 201
+
+        def rows():
+            return json.loads(call(admin, authorization=admin_token)[2])["accounts"]
+
+        accounts = rows()
+        assert accounts[0]["registrationIp"] == "2001:db8::23" and accounts[-1]["registrationIp"] is None
+        assert accounts == sorted(accounts, key=lambda x: (x["registeredAt"], x["id"]), reverse=True)
+        assert sum(a["registrationIp"] == loopback for a in accounts) == 5
+        chosen = [{"id": row["id"], "status": row["status"]} for row in accounts[1:4]]
+        payload = {"action": "authorize", "targets": chosen, "download": True, "upload": False}
+        rejected(401, batch, body=payload, authorization=renewed["token"])
+        call(batch, {"action": "hide", "targets": chosen}, authorization=admin_token)
+        assert all(a["hidden"] for a in rows()[1:4])
+        rejected(409, batch, body=payload, authorization=admin_token)
+        call(batch, {"action": "restore", "targets": chosen}, authorization=admin_token)
+        assert json.loads(call(batch, payload, authorization=admin_token)[2])["updated"] == 3
+        assert all(a["status"] == "active" and a["download"] and not a["upload"] for a in rows()[1:4])
+        print("Shared 24-hour IP window, private registration details and atomic bulk review: OK")
+        stats = "/api/admin/statistics"
+        rejected(401, stats, authorization=renewed["token"])
+        rejected(400, stats + "?view=accounts", authorization=admin_token)
+        rejected(400, stats + "?sort=invalid", authorization=admin_token)
+        def report(params=""):
+            return json.loads(call(stats + params, authorization=admin_token)[2])
+        summary = report()
+        assert summary["totals"]["downloads"] >= 3 and summary["totals"]["packages"] == 1, summary
+        assert report("?q=PC%20upload")["items"][0]["downloads"] == 1
+        assert summary["totals"]["plays"] == 0
+        message = {"at": int(time.time()*1000), "kind": "round", "roomId": str(uuid.uuid4()), "round": 4,
+                   "chart": {"identity": selection["song"]["identity"], "title": "Fixture"},
+                   "players": [{"id": str(uuid.uuid4()), "name": "Test"} for _ in range(2)]}
+        path = "/api/bridge/room-stats"
+        rejected(404, path, body=message, authorized=False)
+        proof = hmac.new(stats_key.encode(), b"adx-room-stats-v1\n" + json.dumps(message).encode(), hashlib.sha256)
+        signing = {"X-ADX-Room-Stats": proof.hexdigest()}
+        for _ in range(2):
+            assert call(path, message, authorized=False, registration=signing)[0] == 200
+        assert report("?view=players")["total"] == 2
+        assert report("?view=names")["items"][0]["rounds"] == 2
+        assert report("?sort=plays")["items"][0]["packages"] == 1
+        print("Private statistics, separate library and room counts, cross-server round receipts: OK")
     finally:
         for process in reversed(processes):
             stop(process)

@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import { after, before, test } from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
 import WebSocket from "ws";
+import { PlayStatistics } from "../activity-log.mjs";
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -218,6 +219,18 @@ for (const count of [2, 4, 8]) {
     await Promise.all([host, ...guests].map(client => client.send("score",
       { round: room.round, sequence: 3, status: "finished", gameScore: counters })));
     await until(() => host.latest.phase === "results", "No results");
+    const stats = new PlayStatistics(join(gatewayState, "statistics.sqlite3"));
+    try {
+      const rounds = count === 2 ? 1 : count === 4 ? 2 : 3;
+      for (let n = 0; n < 50 && stats.report(new URLSearchParams()).totals.rounds < rounds; n++) await wait(50);
+      const charts = stats.report(new URLSearchParams());
+      assert.equal(charts.total, 1);
+      assert.deepEqual(charts.totals, { downloads: 0, oss: 0, packages: rounds, plays: 2 * count - 2, rounds });
+      assert.equal(stats.report(new URLSearchParams("view=players&q=host")).total, rounds);
+      const combined = stats.report(new URLSearchParams("view=names&q=host"));
+      assert.equal(combined.items[0].rounds, rounds);
+      assert.equal(combined.items[0].sessions, rounds);
+    } finally { stats.db.close(); }
     const hostReturn = await host.send("again", { round: room.round });
     assert.equal(hostReturn.phase, "lobby");
     assert.equal(guests[0].latest.phase, "results");
