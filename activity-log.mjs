@@ -71,6 +71,7 @@ export class ActivityLog {
 
 // Compact daily counters live outside the log spool, which is drained whenever the PC is online.
 const dayMs = 86400_000;
+const hourMs = 3600_000;
 const dayOf = ms => Math.floor((ms + 8 * 3600_000) / dayMs);
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const identity = /^[a-f0-9]{64}:[a-f0-9]{64}$/;
@@ -94,9 +95,19 @@ export class PlayStatistics {
         rounds INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY(day,player)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS stat_seen (event TEXT PRIMARY KEY, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS stat_started (id INTEGER PRIMARY KEY, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS stat_hourly (
+        hour INTEGER PRIMARY KEY, downloads INTEGER NOT NULL, rounds INTEGER NOT NULL, plays INTEGER NOT NULL, packages INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS stat_delivery (
+        hour INTEGER NOT NULL, route TEXT NOT NULL, successes INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0,
+        timed INTEGER DEFAULT 0, elapsed INTEGER DEFAULT 0, recovered INTEGER DEFAULT 0,
+        failures INTEGER DEFAULT 0, timeouts INTEGER DEFAULT 0, integrity INTEGER DEFAULT 0, missing INTEGER DEFAULT 0,
+        PRIMARY KEY(hour,route)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS stat_time ON stat_seen(at);`);
     this.db.prepare("INSERT OR IGNORE INTO stat_started VALUES(1,?)").run(Date.now());
     this.since = this.db.prepare("SELECT at FROM stat_started WHERE id=1").get().at;
+    this.db.prepare("INSERT OR IGNORE INTO stat_started VALUES(2,?)").run(Date.now());
+    this.deliverySince = this.db.prepare("SELECT at FROM stat_started WHERE id=2").get().at;
+    this.cleanHour = 0;
   }
 
   record(event, server) {
@@ -138,11 +149,31 @@ export class PlayStatistics {
         ON CONFLICT(day,chart) DO UPDATE SET downloads=downloads+excluded.downloads, oss=oss+excluded.oss,
         packages=packages+excluded.packages, plays=plays+excluded.plays, rounds=rounds+excluded.rounds`)
         .run(day, row.id, Number(kind === "download"), Number(kind === "download" && !!event.receipt &&
-          !["cloudflare", "mirror"].includes(event.transport)),
+          !["cloudflare", "mirror", "gateway"].includes(event.transport)),
           Number(kind === "package"), kind === "round" ? players.length : 0, Number(kind === "round"));
       if (kind === "download" && event.receipt && ["mirror", "cloudflare"].includes(event.transport)) {
         db.prepare("INSERT INTO stat_routes VALUES(?,?,1) ON CONFLICT(day,route) DO UPDATE SET downloads=downloads+1")
           .run(day, event.transport);
+      }
+      const hour = Math.floor(at / hourMs);
+      db.prepare(`INSERT INTO stat_hourly VALUES(?,?,?,?,?) ON CONFLICT(hour) DO UPDATE SET
+        downloads=downloads+excluded.downloads, rounds=rounds+excluded.rounds,
+        plays=plays+excluded.plays, packages=packages+excluded.packages`)
+        .run(hour, Number(kind === "download"), Number(kind === "round"), kind === "round" ? players.length : 0, Number(kind === "package"));
+      if (kind === "download") {
+        const route = ["gateway", "mirror", "cloudflare", "oss"].includes(event.transport)
+          ? event.transport : event.receipt ? "oss" : "gateway";
+        const bytes = Number.isSafeInteger(event.bytes) && event.bytes > 0 ? event.bytes : 0;
+        const timed = Number.isSafeInteger(event.ms) && event.ms > 0 && event.ms <= 600000;
+        db.prepare(`INSERT INTO stat_delivery(hour,route,successes,bytes,timed,elapsed,recovered)
+          VALUES(?,?,1,?,?,?,?) ON CONFLICT(hour,route) DO UPDATE SET successes=successes+1,
+          bytes=bytes+excluded.bytes, timed=timed+excluded.timed, elapsed=elapsed+excluded.elapsed,
+          recovered=recovered+excluded.recovered`)
+          .run(hour, route, bytes, Number(timed), timed ? event.ms : 0, Number(event.recovered === true));
+      }
+      if (hour > this.cleanHour) {
+        for (const table of ["stat_hourly", "stat_delivery"]) db.prepare("DELETE FROM " + table + " WHERE hour<?").run(hour-24*35);
+        this.cleanHour = hour;
       }
       if (kind === "round") {
         const count = db.prepare(`INSERT INTO stat_players VALUES(?,?,?,?,1,?)
@@ -155,6 +186,46 @@ export class PlayStatistics {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  failure(route, result) {
+    if (!["mirror", "cloudflare", "oss", "gateway"].includes(route) ||
+        !["network", "timeout", "integrity", "missing"].includes(result)) return;
+    this.db.prepare(`INSERT INTO stat_delivery(hour,route,failures,timeouts,integrity,missing)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(hour,route) DO UPDATE SET failures=failures+excluded.failures,
+      timeouts=timeouts+excluded.timeouts, integrity=integrity+excluded.integrity, missing=missing+excluded.missing`)
+      .run(Math.floor(Date.now()/hourMs), route, Number(result !== "missing"), Number(result === "timeout"),
+        Number(result === "integrity"), Number(result === "missing"));
+  }
+
+  dashboard(days, now = Date.now()) {
+    if (![1, 7, 30].includes(days)) return null;
+    const firstDay = dayOf(now) - days + 1, firstHour = firstDay * 24 - 8;
+    const from = firstHour * hourMs;
+    const hourly = days === 1, first = hourly ? firstHour : firstDay;
+    const rows = this.db.prepare(hourly ?
+      "SELECT hour AS slot,downloads,rounds,plays,packages FROM stat_hourly WHERE hour>=?" :
+      `SELECT day AS slot,sum(downloads) AS downloads,sum(rounds) AS rounds,sum(plays) AS plays,
+        sum(packages) AS packages FROM stat_intervals WHERE day>=? GROUP BY day`).all(first);
+    const bins = new Map(rows.map(row => [row.slot, row]));
+    const trend = Array.from({ length: hourly ? Math.floor(now/hourMs)-firstHour+1 : days }, (_, index) => {
+      const slot = first + index, at = hourly ? slot * hourMs : slot * dayMs - 8 * hourMs;
+      return { at, available: at + (hourly ? hourMs : dayMs) > (hourly ? this.deliverySince : this.since),
+        downloads: 0, rounds: 0, plays: 0, packages: 0, ...bins.get(slot) };
+    });
+    const counters = this.db.prepare(`SELECT coalesce(sum(downloads),0) AS downloads,coalesce(sum(plays),0) AS plays,
+      coalesce(sum(rounds),0) AS rounds,coalesce(sum(packages),0) AS packages,
+      count(DISTINCT CASE WHEN downloads > 0 THEN chart END) AS downloadedCharts,
+      count(DISTINCT CASE WHEN rounds > 0 THEN chart END) AS playedCharts FROM stat_intervals WHERE day>=?`).get(firstDay);
+    counters.sessions = this.db.prepare("SELECT count(DISTINCT player) AS sessions FROM stat_players WHERE day>=?").get(firstDay).sessions;
+    const routes = this.db.prepare(`SELECT route,sum(successes) AS successes,sum(bytes) AS bytes,
+      sum(recovered) AS recovered,sum(failures) AS failures,sum(timeouts) AS timeouts,
+      sum(integrity) AS integrity,sum(missing) AS missing,sum(timed) AS timed,sum(elapsed) AS elapsed
+      FROM stat_delivery WHERE hour>=? GROUP BY route`).all(firstHour);
+    const top = this.db.prepare(`SELECT c.title,c.artist,sum(i.downloads) AS downloads,sum(i.plays) AS plays
+      FROM stat_intervals i JOIN stat_charts c ON c.id=i.chart WHERE i.day>=? GROUP BY c.id
+      HAVING sum(i.downloads)+sum(i.plays)>0 ORDER BY downloads DESC,plays DESC,c.id LIMIT 5`).all(firstDay);
+    return { days, now, from, since: this.since, deliverySince: this.deliverySince, counters, routes, trend, top };
   }
 
   report(params) {

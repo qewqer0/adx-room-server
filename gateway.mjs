@@ -18,6 +18,7 @@ import { AccountError, Accounts, bearer, registrationAddress, sessionCookie, ses
 import { UploadRequests } from "./library-requests.mjs";
 import { OssTransfer } from "./oss-transfer.mjs";
 import { ActivityLog, PlayStatistics } from "./activity-log.mjs";
+import { DownloadControl } from "./delivery.mjs";
 
 const loopback = "127.0.0.1";
 const uploadLimit = 25_165_824;
@@ -97,6 +98,8 @@ const activity = new ActivityLog(join(dirname(accountsPath), "activity-pending.s
   events => storageJson(providers.pc ? "pc" : "server", "/activity-events", jsonPost(events)));
 const downloadReceipts = new Map();
 const statistics = new PlayStatistics(join(dirname(accountsPath), "statistics.sqlite3"));
+const delivery = new DownloadControl(accounts.db, { mirror: Boolean(mirrorOrigin), cloudflare: Boolean(deliveryOrigin),
+  oss: Boolean(oss.origin) });
 
 function recordStat(event, server) {
   try { return statistics.record(event, server); }
@@ -105,7 +108,9 @@ function recordStat(event, server) {
 
 function downloaded(details, stats) {
   recordStat({ kind: "download", chart: stats ?? {}, at: Date.now(), source: details.source,
-    chartId: details.chartId, receipt: details.receipt, transport: details.transport }, "library");
+    chartId: details.chartId, receipt: details.receipt, transport: details.transport,
+    bytes: details.bytes, ms: details.ms, recovered: details.recovered }, "library");
+  delivery.outcome(details.transport, details.account, "ok");
 }
 
 const bindings = {
@@ -287,6 +292,41 @@ async function accountRoutes(req, res, path) {
 async function adminRoutes(req, res, url) {
   requireAdmin(req);
   const path = url.pathname;
+  if (path === "/api/admin/library/duplicates" && req.method === "GET") {
+    const chartSha256 = url.searchParams.get("chartSha256");
+    const musicSha256 = url.searchParams.get("musicSha256");
+    if (!isDigest(chartSha256) || !isDigest(musicSha256)) throw new AccountError(400, "需要谱面和音乐的 SHA-256。");
+    const params = new URLSearchParams({ chartSha256, musicSha256 });
+    return json(res, 200, await storageJson("server", "/duplicates?" + params, {}, 15000));
+  }
+  // The administrator publishes straight to the canonical library. The storage service
+  // repeats content and ZIP validation even when the browser preflight was skipped.
+  if (path === "/api/admin/library/charts" && req.method === "POST") {
+    if (!validLength(req, uploadLimit)) throw new AccountError(413, "请上传 24 MiB 以内的单曲 ZIP。");
+    if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/zip") {
+      throw new AccountError(415, "请上传 ZIP 文件。");
+    }
+    const response = await providerRequest(req, res, "server", "/charts", true);
+    return relay(res, response);
+  }
+  if (path === "/api/admin/download-routing") {
+    if (req.method === "GET") return json(res, 200, delivery.report());
+    if (req.method === "POST") return json(res, 200, delivery.save(await accountInput(req)));
+  }
+  if (path === "/api/admin/download-routing/reset" && req.method === "POST") {
+    delivery.clear((await accountInput(req)).mode);
+    return json(res, 200, delivery.report());
+  }
+  if (path === "/api/admin/dashboard" && req.method === "GET") {
+    const days = Number(url.searchParams.get("days") || 7);
+    if (![1, 7, 30].includes(days)) throw new AccountError(400, "请选择今天、近 7 天或近 30 天。");
+    const data = statistics.dashboard(days);
+    const members = accounts.db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE status='active') AS active,
+      count(*) FILTER (WHERE status='pending' AND review_hidden=0) AS pending,
+      count(*) FILTER (WHERE registered_at>=?) AS registrations FROM accounts`).get(data.from);
+    members.reviews = accounts.db.prepare("SELECT count(*) AS n FROM upload_requests WHERE status='pending'").get().n;
+    return json(res, 200, { ...data, members, routing: delivery.report() });
+  }
   if (path === "/api/admin/statistics" && req.method === "GET") {
     const data = statistics.report(url.searchParams);
     if (!data) throw new AccountError(400, "统计查询条件无效。");
@@ -384,17 +424,37 @@ function archiveGrant(mode, bytes, digest, nonce, write = false) {
   return content + "." + createHmac("sha256", deliveryKey).update(domain + content).digest("hex");
 }
 
-async function deliveryPlan(id, nonce) {
-  const { bytes, stats } = await storageJson("server", "/charts/" + id + "/revision");
+async function deliveryPlan(source, id, nonce, username, ordered) {
+  const { bytes, stats } = await storageJson(source, "/charts/" + id + "/revision");
   const digest = stats?.archiveSha256;
-  if (!isDigest(digest) || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) return null;
-  const routes = [];
-  for (const [mode, origin] of [["mirror", mirrorOrigin], ["cloudflare", deliveryOrigin]]) {
-    if (origin) routes.push({ mode, url: new URL("/api/library/archive", origin).href,
-      grant: archiveGrant(mode, bytes, digest, nonce) });
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) throw new AccountError(413, "谱包过大。");
+  const order = delivery.order(source, username, isDigest(digest));
+  const routes = order.flatMap(mode => {
+    if (mode === "gateway" || mode === "oss") return ordered ? [{ mode }] : [];
+    const origin = mode === "mirror" ? mirrorOrigin : deliveryOrigin;
+    return [{ mode, url: new URL("/api/library/archive", origin).href, grant: archiveGrant(mode, bytes, digest, nonce) }];
+  });
+  if (!ordered && !routes.length) return null;
+  const sha256 = isDigest(digest) ? digest : undefined;
+  return { mode: ordered ? "ordered" : "routes", version: ordered ? 2 : undefined,
+    bytes, sha256, routes, stats };
+}
+
+function ticketFor(id, username, source, chartId, mode) {
+  const row = downloadReceipts.get(id);
+  if (!row?.ordered || row.confirmed || row.expires <= Date.now() || row.details.account !== username ||
+      row.details.source !== source || row.details.chartId !== chartId || !row.routes.includes(mode)) {
+    throw new AccountError(404, "下载凭证无效或已过期。");
   }
-  const sha256 = digest;
-  return { mode: "routes", bytes, sha256, routes, stats };
+  if (!delivery.enabled(mode)) throw new AccountError(503, "该下载通道已停用，请刷新下载计划。");
+  return row;
+}
+
+function failedAttempt(receipt, mode, reason) {
+  if (receipt.confirmed || receipt.failures.has(mode)) return;
+  receipt.failures.add(mode);
+  delivery.outcome(mode, receipt.details.account, reason);
+  try { statistics.failure(mode, reason); } catch (error) { activity.warn(error); }
 }
 
 async function uploadedArchive(id, bytes) {
@@ -456,15 +516,16 @@ function startReplication() {
   setTimeout(pump, 5000).unref();
 }
 
-async function downloadTransfer(source, id) {
+async function downloadTransfer(source, id, allowed = true) {
   const fallback = { mode: "proxy", url: `/api/library/charts/${id}/download?source=${source}` };
-  if (!oss.origin) return fallback;
+  if (!oss.origin || !allowed) return fallback;
   try {
     const { key, bytes, stats } = await cacheEntry(source, id);
     const sha256 = stats?.archiveSha256;
     if (await oss.exists(key, bytes)) return { mode: "oss", url: await oss.getUrl(key), bytes, stats, sha256 };
   } catch {
-    // The original endpoint remains available for cache misses and OSS failures.
+    // An unavailable backend is different from a cache miss.
+    return { ...fallback, outage: true };
   }
   return fallback;
 }
@@ -663,7 +724,10 @@ async function relay(res, response, { limited = false, download } = {}) {
       if (meta) {
         try { stats = JSON.parse(decodeURIComponent(meta)); } catch { /* keep the storage ID */ }
       }
-      downloaded(download, stats);
+      if (download.ordered) {
+        const row = downloadReceipts.get(download.receipt);
+        if (row && row.details.bytes === bytes) row.issued.add("gateway");
+      } else downloaded({ ...download, bytes }, stats);
     }
   });
   const headers = { ...response.headers, "x-content-type-options": "nosniff" };
@@ -785,6 +849,21 @@ async function library(req, res, url) {
       if (receipt.routes) {
         const route = url.searchParams.get("route");
         if (!receipt.routes.includes(route)) return json(res, 400, { error: "Invalid receipt route" });
+        if (receipt.ordered) {
+          const result = url.searchParams.get("result");
+          const ms = Number(url.searchParams.get("ms") ?? 0);
+          if (!["ok","network","integrity","timeout","missing"].includes(result) || !Number.isSafeInteger(ms) ||
+              ms < 0 || ms > 600000) return json(res, 400, { error: "Invalid route report" });
+          if (result !== "ok") {
+            failedAttempt(receipt, route, result);
+            return json(res, 200, { ok: true });
+          }
+          if (!receipt.issued.has(route) || receipt.failures.has(route)) {
+            return json(res, 409, { error: "This route did not issue a valid ticket" });
+          }
+          receipt.details.ms = ms;
+          receipt.details.recovered = receipt.failures.size > 0;
+        }
         receipt.details.transport = route;
       }
       activity.write("download", "client_confirmed", receipt.details);
@@ -826,16 +905,39 @@ async function library(req, res, url) {
   }
   const transfer = /^\/api\/library\/charts\/([a-f0-9]{64})\/transfer$/.exec(url.pathname);
   if (transfer && req.method === "GET" && selected !== "all") {
+    const chartId = transfer[1], route = url.searchParams.get("route");
+    if (route === "oss" && url.searchParams.has("receipt")) {
+      const id = url.searchParams.get("receipt");
+      const row = ticketFor(id, account.username, selected, chartId, "oss");
+      if (row.oss) return json(res, 200, row.oss);
+      // Sign only when the ordered client actually reaches the OSS step.
+      if (!row.lookup) row.lookup = downloadTransfer(selected, chartId);
+      const ticket = await row.lookup;
+      const valid = ticket.mode === "oss" && ticket.bytes === row.details.bytes &&
+        (!row.digest || ticket.sha256 === row.digest);
+      if (!valid) {
+        failedAttempt(row, "oss", ticket.outage ? "network" : "missing");
+        row.oss = { mode: "miss" };
+      } else {
+        row.issued.add("oss");
+        const { url: signedUrl, bytes, sha256 } = ticket;
+        row.oss = { mode: "oss", url: signedUrl, bytes, sha256, receipt: id };
+      }
+      return json(res, 200, row.oss);
+    }
     const receipt = randomUUID();
-    const plan = selected === "server" && url.searchParams.get("route") === "auto" &&
-      (deliveryOrigin || mirrorOrigin) ? await deliveryPlan(transfer[1], receipt) : null;
-    const ticket = plan ?? await downloadTransfer(selected, transfer[1]);
+    const ordered = route === "auto" && url.searchParams.get("plan") === "2";
+    const plan = ordered || (selected === "server" && route === "auto" && (deliveryOrigin || mirrorOrigin))
+      ? await deliveryPlan(selected, chartId, receipt, account.username, ordered) : null;
+    const ticket = plan ?? await downloadTransfer(selected, chartId, delivery.order(selected, account.username).includes("oss"));
+    delete ticket.outage;
     if (ticket.mode === "oss" || plan) {
       const details = { transport: ticket.mode, source: selected, chartId: transfer[1], account: account.username,
         bytes: ticket.bytes, receipt };
       if (downloadReceipts.size >= 4096) downloadReceipts.delete(downloadReceipts.keys().next().value);
       downloadReceipts.set(receipt, { expires: Date.now() + 600_000, details, stats: ticket.stats,
-        routes: plan?.routes.map(r => r.mode) });
+        routes: plan?.routes.map(r => r.mode), ordered, digest: ticket.sha256, failures: new Set(),
+        issued: new Set(plan?.routes.filter(r => r.grant).map(r => r.mode)) });
       delete ticket.stats;
       activity.write("download", "signed_url_issued", details);
       ticket.receipt = receipt;
@@ -910,8 +1012,11 @@ async function library(req, res, url) {
   }
   const chart = /^\/api\/library\/charts\/([a-f0-9]{64})\/download$/.exec(url.pathname);
   if (chart && req.method === "GET" && selected !== "all") {
+    if (!delivery.enabled("gateway")) throw new AccountError(503, "原站下载已停用，请使用支持多线路的新版客户端。");
+    const nonce = url.searchParams.get("receipt");
+    if (nonce !== null) ticketFor(nonce, account.username, selected, chart[1], "gateway");
     return limitedTransfer(req, res, () => providerRequest(req, res, selected, `/charts/${chart[1]}`),
-      { source: selected, chartId: chart[1], account: account.username });
+      { source: selected, chartId: chart[1], account: account.username, ordered: nonce !== null, receipt: nonce });
   }
   const thumbnail = /^\/api\/library\/charts\/([a-f0-9]{64})\/thumbnail$/.exec(url.pathname);
   if (thumbnail && req.method === "GET" && selected !== "all") {

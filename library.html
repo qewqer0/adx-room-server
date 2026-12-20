@@ -181,18 +181,18 @@
         clearTimeout(timeout);
         if (done) break;
         length += value.byteLength;
-        if (length > size) throw new Error('谱包大小异常');
+        if (length > size) throw Object.assign(new Error('谱包大小异常'), { reason: 'integrity' });
         parts.push(value);
       }
     } finally {
       clearTimeout(timeout);
       await reader.cancel().catch(() => {});
     }
-    if (length !== size) throw new Error('谱包不完整');
+    if (length !== size) throw Object.assign(new Error('谱包不完整'), { reason: 'integrity' });
     const data = new Blob(parts, { type: 'application/zip' });
     const magic = new Uint8Array(await data.slice(0, 4).arrayBuffer());
     if (magic.join() !== '80,75,3,4' || (digest && await sha256(await data.arrayBuffer()) !== digest)) {
-      throw new Error('谱包校验失败，请刷新后重试');
+      throw Object.assign(new Error('谱包校验失败，请刷新后重试'), { reason: 'integrity' });
     }
     return data;
   }
@@ -206,12 +206,77 @@
     }
   }
 
+  async function fetchOrdered(item, path, plan, origins, titles) {
+    if (plan.version !== 2 || plan.bytes !== item.bytes || !Array.isArray(plan.routes) ||
+        !/^[a-f0-9-]{36}$/.test(plan.receipt) || (plan.sha256 && !/^[a-f0-9]{64}$/.test(plan.sha256))) {
+      throw new Error('下载计划已失效，请刷新谱库');
+    }
+    const tried = new Set();
+    for (const entry of plan.routes) {
+      const mode = entry?.mode;
+      if (!['mirror','cloudflare','oss','gateway'].includes(mode) || tried.has(mode)) continue;
+      tried.add(mode);
+      const start = performance.now();
+      const report = result => {
+        const ms = Math.min(600000, Math.max(1, Math.round(performance.now() - start)));
+        return call('/download-receipt/' + plan.receipt + '?' + new URLSearchParams({ route: mode, result, ms }),
+          { method: 'POST', keepalive: true, signal: AbortSignal.timeout(1800) }).catch(() => {});
+      };
+      const controller = new AbortController();
+      let timeout;
+      try {
+        status.textContent = '正在下载 ' + item.title + '（' + (titles[mode] || '原站') + '）';
+        let response, digest = plan.sha256;
+        if (mode === 'gateway') {
+          timeout = setTimeout(() => controller.abort(), 16000);
+          response = await call('/' + item.id + '/download?source=' + item.source + '&receipt=' + plan.receipt,
+            { signal: controller.signal });
+        } else {
+          const signed = mode !== 'oss';
+          if (!origins[mode]) continue;
+          const ticket = signed ? entry : await (await call(path + '&route=oss&receipt=' + plan.receipt,
+            { signal: AbortSignal.timeout(16000) })).json();
+          if (!signed && ticket.mode === 'miss') continue;
+          if (!signed && (ticket.mode !== 'oss' || ticket.receipt !== plan.receipt ||
+              ticket.bytes !== item.bytes || (digest && ticket.sha256 !== digest))) continue;
+          digest ||= ticket.sha256;
+          const target = new URL(ticket.url);
+          if (target.protocol !== 'https:' || target.origin !== origins[mode] || target.username ||
+              target.password || target.hash || !/^[a-f0-9]{64}$/.test(digest)) continue;
+          if (signed && (target.pathname !== '/api/library/archive' || target.search ||
+              typeof ticket.grant !== 'string' || !ticket.grant.length || ticket.grant.length > 320)) continue;
+          timeout = setTimeout(() => controller.abort(), 9000);
+          response = await fetch(target, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+            signal: controller.signal, ...(signed ? { method: 'POST', body: ticket.grant } : {}) });
+        }
+        clearTimeout(timeout);
+        if (response.status === 404) {
+          await response.body?.cancel();
+          await report('missing');
+          continue;
+        }
+        const data = await archiveBlob(response, item.bytes, digest, controller);
+        void report('ok');
+        return data;
+      } catch (error) {
+        if ([401,403,429].includes(error.status)) throw error;
+        const timedOut = controller.signal.aborted || error.name === 'TimeoutError';
+        await report(error.reason || (timedOut ? 'timeout' : error.status === 404 ? 'missing' : 'network'));
+      } finally {
+        clearTimeout(timeout);
+        controller.abort();
+      }
+    }
+    throw new Error('当前可用线路都未能取得谱包，请稍后重试');
+  }
+
   async function fetchChart(item) {
     const path = '/' + item.id + '/transfer?source=' + item.source;
-    let ticket = await requestTicket(path + '&route=auto');
+    let ticket = await requestTicket(path + '&route=auto&plan=2');
     let digest = ticket?.sha256;
     const origins = { mirror: config?.mirrorOrigin, cloudflare: config?.deliveryOrigin, oss: config?.ossOrigin };
     const titles = { mirror: '镜像', cloudflare: 'Cloudflare', oss: 'OSS' };
+    if (ticket?.mode === 'ordered') return fetchOrdered(item, path, ticket, origins, titles);
     const attempts = ticket?.mode === 'routes' ? ['mirror', 'cloudflare', 'oss'] : ['oss'];
     for (const mode of attempts) {
       if (mode === 'oss' && (!ticket || ticket.mode === 'routes')) ticket = await requestTicket(path);

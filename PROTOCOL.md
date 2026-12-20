@@ -19,6 +19,34 @@ great, good, miss, fast, late, progressMs, fc, ap
 
 ## 在线谱库下载
 
+### 可排序的下载计划
+
+ADX Android r30、ADX iOS b6、Maj r36 和新版网页使用此流程。流程仅适用于正式谱库。房间谱包、联机状态同步和上传走各自的接口。
+
+1. 先用下载账号请求 `GET /api/library/charts/{id}/transfer?source=server&route=auto&plan=2`。响应 `mode=ordered`、`version=2` 时，检查 `bytes`、`receipt` 和可用的 `sha256`。按 `routes` 数组顺序尝试，每条只试一次。跳过未知或重复项，不能自行补回缺少的线路。空数组表示当前没有适合该谱包的线路。
+2. `mirror` 和 `cloudflare` 使用各自的 `url` 和 `grant`，仅向预先信任的 HTTPS 源的 `/api/library/archive` 发送纯文本 POST。`oss` 轮到时才向账号服务器申请 `GET /api/library/charts/{id}/transfer?source=server&route=oss&receipt={receipt}`。返回 `mode=miss` 就继续，否则检查回执编号、长度、摘要和允许的 OSS 源，再 GET 短期签名地址。所有第三方请求都禁止携带账号凭据、Cookie 和跟随跳转。
+3. `gateway` 走账号服务器的 `GET /api/library/charts/{id}/download?source=server&receipt={receipt}`。所有线路均限制大小并校验 ZIP、字节数和下发的 SHA-256。账号鉴权被拒绝或用户取消时终止。不要记下临时下载链接或授权内容。
+4. 用账号会话向 `POST /api/library/charts/download-receipt/{receipt}?route={mode}&result={result}&ms={ms}` 报告单次结果。`result` 为 `ok`、`missing`、`network`、`timeout` 或 `integrity`，耗时为 0 到 600000 的整数毫秒。每个回执每条线路只记一次失败，整次下载只记一次成功。回执失败不影响已校验好的文件。回执绑定账号、来源和谱包，在网关进程内最多保留 10 分钟。
+
+### 管理员操作
+
+下列接口使用主站的管理员令牌，不能用玩家的谱库会话调用。打开 `/library/admin` 即可操作。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /api/admin/download-routing` | 读取 `revision`、`autoSkip`、`updatedAt`、`serverNow` 和各线路的 `mode`、`enabled`、`configured`、`until`、`affected`、`lastOk`、`lastFailure`，时间单位为毫秒。 |
+| `POST /api/admin/download-routing` | 提交读取时的 `revision`、布尔值 `autoSkip`、按顺序排列的 `routes`。四个对象各含 `mode` 和布尔值 `enabled`。必须保留一条已配置的线路，版本冲突返回 409。 |
+| `POST /api/admin/download-routing/reset` | 传入只含 `mode` 的对象，清除该线路的自动暂避。手工开关和顺序保持原值。 |
+| `GET /api/admin/dashboard?days=7` | 支持 1、7、30。按北京时间含今天。返回 `counters`、`trend`、`routes`、`top`、`members` 及 `routing`。小时和线路明细从 `deliverySince` 开始，`available=false` 代表没有记录。 |
+| `GET /api/admin/library/duplicates?chartSha256={chart}&musicSha256={music}` | 比较单曲 ZIP 中谱面和音乐各自的 SHA-256。已有谱返回 `chart`，未命中返回空值。 |
+| `POST /api/admin/library/charts` | 以 `application/zip` 发送原始单曲 ZIP 和正确的 Content-Length，最大 24 MiB。主库重新校验和去重。201 为新发布，200 且 `reused=true` 为已有内容。 |
+
+故障自动跳过默认开启。首次失败暂避该账号，90 秒内连续 3 个不同账号失败会让该线路全局暂避 90 秒。成功、手工清除或超时可恢复。单曲缺包只计缺包。所有可用线路都在暂避时允许试探已启用的线路。策略保存在账号数据库中，临时故障状态随网关重启清除。已经签发的第三方短期链接在过期前可能仍可用。
+
+### 旧版兼容
+
+新客户端收到旧式响应时使用以下流程。未申请 `plan=2` 的客户端仍接收旧式响应，可能采用固定顺序。手动关闭原站会使只支持原站的客户端无法下载。建议保留原站作为最后一条线路。
+
 1. 使用有下载权限的会话获取 `GET /api/library/charts/{id}/transfer?source=server&route=auto`。返回 `mode=routes` 时，按顺序尝试配置的镜像和 Cloudflare。两者共享同一份 ZIP 的 `bytes`、`sha256` 和 `receipt`。镜像与 Cloudflare 只接收各自的短期票据。
 2. 仅向预先信任的 HTTPS 站点的 `/api/library/archive` 发送 POST。正文为该线路的 `grant` 纯文本。禁止携带账号、会话、Cookie 或跟随重定向。校验完整长度和 SHA-256，失败时丢弃文件。不要记录票据或临时链接。
 3. 两条线路均不可用时，不带 `route` 再请求一次 transfer。若返回 `mode=oss`，用其短期签名地址下载。OSS 没有缓存或下载失败时，再使用原有带认证的 `/download`。旧服务首次返回 oss 或 proxy 时直接走相应流程。账号接口拒绝或玩家主动取消时应立即停止。

@@ -253,6 +253,165 @@ dialog details small { display:block; margin-top:6px }
   .rank-row { grid-template-columns:1fr 1fr }
 }
 @media(prefers-reduced-motion:reduce) { * { transition:none !important } }
+/* Library operations */
+.toolbar nav { min-width:0; gap:clamp(12px,2vw,26px) }
+.seg { display:inline-flex; align-items:center; padding:3px; background:#0d1827; border:1px solid var(--line); border-radius:10px }
+.seg button { background:transparent; border-color:transparent; min-height:36px; padding:5px 13px; color:var(--soft); font-size:.875rem }
+.seg button[aria-pressed=true] { background:#1a3b41; color:#8ef5e3; border-color:#27605e; border-radius:7px }
+.metric-row,.ops-grid { display:grid; gap:16px; grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:18px }
+.ops-grid { grid-template-columns:minmax(0,1.5fr) minmax(360px,1fr) }
+.ops-grid .panel,.metric-row .panel { margin:0; min-width:0 }
+.ops-block,.ops-metric { padding:20px 22px }
+.ops-metric { overflow:hidden; position:relative }
+.ops-metric strong { display:block; font-size:clamp(1.6rem,2.5vw,2.1rem); letter-spacing:-.025em; margin:.15em 0; line-height:1.32; overflow-wrap:anywhere }
+.ops-metric>span { color:#cbd9eb; font-weight:550; font-size:.91rem }
+.ops-metric svg { color:var(--metric); width:23px; height:23px; position:absolute; right:19px; top:20px }
+.ops-metric small { display:block }
+.ops-note { margin-top:15px; line-height:1.75 }
+#ops-inspect { margin-top:12px; font-size:.87rem; color:var(--soft); min-height:26px }
+#ops-trend { display:flex; height:169px; margin:9px 1px 24px 0; gap:clamp(1px,.35vw,6px); position:relative; align-items:stretch;
+  background:repeating-linear-gradient(to top,#2c3d52 0 1px,transparent 1px 25%) }
+#ops-trend button { position:relative; flex:1; border:none; border-radius:3px; background:transparent; padding:0; min-width:0; display:flex; align-items:flex-end }
+#ops-trend button:is(:hover,:focus-visible,[aria-pressed=true]) { background:#2d405644 }
+#ops-trend i { width:min(75%,42px); background:var(--bar); opacity:.63; min-height:2px; border-radius:4px 4px 0 0 }
+#ops-trend button[aria-pressed=true] i,#ops-trend button:hover i { opacity:1 }
+#ops-trend span { position:absolute; top:calc(100% + 6px); color:var(--soft); font-size:.78rem; font-weight:400 }
+#ops-trend button:first-child span { left:0 }
+#ops-trend button:last-child span { right:0 }
+#ops-breakdown { display:grid; align-items:center; grid-template-columns:42% minmax(0,1fr); gap:18px; margin:22px 0 15px }
+.ops-ring { width:100%; aspect-ratio:1; max-width:174px; border-radius:50%; background:var(--ring); display:grid; place-items:center; justify-self:center }
+.ops-ring>div { background:var(--panel); width:76%; aspect-ratio:1; border-radius:50%; display:flex; align-items:center; justify-content:center; flex-direction:column }
+.ops-ring b { font-size:clamp(1.25rem,2vw,1.8rem); line-height:1.3; letter-spacing:-.02em }
+.ops-legend { display:flex; align-items:center; justify-content:space-between; gap:4px; font-size:.87rem; margin:11px 0 }
+.ops-dot { display:inline-flex; align-items:center; gap:9px; white-space:nowrap }
+.ops-dot::before { content:''; border-radius:50%; background:var(--route); width:9px; height:9px; flex:none }
+.ops-legend span:last-child,.ops-line .ops-label { color:var(--soft) }
+.route-report { margin-top:7px }
+.ops-line { display:grid; grid-template-columns:1.4fr 1fr repeat(7,minmax(0,1fr)); text-align:right; align-items:center; column-gap:9px; padding:13px 0; border-bottom:1px solid var(--line); font-size:.9rem }
+.ops-line>:first-child,.ops-line>:nth-child(2) { text-align:left }
+.ops-line:first-child { padding:8px 0; font-size:.82rem; color:var(--soft) }
+.ops-line .ops-label { display:none }
+.ops-pill { color:var(--soft) }
+.ops-pill.open { color:var(--accent) }
+.ops-pill.paused { color:var(--warn) }
+.ops-pop { display:grid; grid-template-columns:1.4rem minmax(0,1fr) minmax(55px,16%) 58px 58px; align-items:center; gap:10px; font-size:.9rem; text-align:right; padding:11px 0; border-bottom:1px solid var(--line) }
+.ops-pop span:first-child,.ops-pop span:nth-child(2) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left }
+.ops-pop span:first-child,.ops-pop:first-child { color:var(--soft); font-size:.82rem }
+.ops-pop:last-child { border:none }
+.ops-pop i,.ops-pop b { height:5px; display:block; border-radius:4px; background:var(--line) }
+.ops-pop b { background:var(--accent) }
+#ops-queue { display:grid; gap:10px; margin-top:20px }
+#ops-queue .row { font-size:.92rem; padding-bottom:8px; border-bottom:1px solid var(--line) }
+#ops-queue button { justify-content:space-between; padding:10px 14px }
+.ops-check { display:inline-flex; align-items:center; gap:10px; min-height:44px; cursor:pointer; font-weight:550 }
+#policy-list,#pub-files { list-style:none; margin:0; padding:0 }
+#policy-list li { display:grid; grid-template-columns:44px 27px minmax(150px,1fr) minmax(150px,1fr) auto auto;
+  align-items:center; padding:16px 22px 16px 11px; gap:15px; border-top:1px solid var(--line); position:relative }
+#policy-list li.drag { background:#1b3544; box-shadow:inset 3px 0 var(--accent) }
+#policy-list li.above::before,#policy-list li.below::after { content:''; position:absolute; inset-inline:0; height:3px; background:var(--accent) }
+#policy-list li.above::before { top:-1px }
+#policy-list li.below::after { bottom:-2px }
+#policy-list .handle { touch-action:none; user-select:none; cursor:grab; padding:0; font-size:1.4rem; font-weight:550; letter-spacing:-.1em; color:var(--soft); border:none; display:flex; align-items:center; justify-content:center; height:48px; border-radius:8px }
+#policy-list .handle svg { width:24px; height:24px; stroke:none; fill:currentColor }
+#policy-list .handle:hover { color:var(--text); background:var(--raised) }
+#policy-list .handle:active { cursor:grabbing }
+#policy-list small { display:block; margin-top:3px }
+.policy-slot { font-weight:650; color:var(--soft) }
+.policy-health { font-size:.9rem }
+.policy-health button { min-height:34px; font-size:.85rem }
+.policy-shift { display:flex; gap:6px }
+.policy-shift button { padding:0; width:44px }
+.policy-toggle { gap:9px; min-width:94px; font-size:.88rem; border-color:transparent; color:var(--soft); padding:4px; background:transparent }
+.policy-toggle::before { content:''; width:38px; height:22px; border-radius:12px; background:radial-gradient(circle at 11px 50%,white 0 7px,transparent 8px),#53667e }
+.policy-toggle[aria-checked=true] { color:var(--accent) }
+.policy-toggle[aria-checked=true]::before { background:radial-gradient(circle at 27px 50%,var(--ink) 0 7px,transparent 8px),var(--accent) }
+#policy-actions { border-top:1px solid var(--line); background:#111c2c; border-radius:0 0 14px 14px }
+#policy-status { font-size:.9rem; color:var(--soft) }
+#policy-status.dirty { color:var(--warn) }
+#policy-error,.pub-failed { color:var(--error) }
+.ops-advice { margin:24px 2px; max-width:90ch }
+.ops-advice p { font-size:.91rem; line-height:1.8; color:var(--soft); margin:8px 0 }
+#pub-drop { display:grid; justify-items:center; gap:10px; padding:32px 14px; text-align:center; border:1px dashed #506c86; border-radius:10px; background:var(--field) }
+#pub-drop.ready { border-color:var(--accent); background:#1a3b41 }
+#pub-drop svg { width:42px; height:42px; color:var(--accent) }
+#pub-select { margin-top:5px }
+.pub-bar { margin-top:20px }
+#pub-state { display:flex; flex-wrap:wrap; gap:2px 12px }
+#pub-state span { white-space:nowrap }
+#pub-progress { display:block; width:100%; height:10px; accent-color:var(--accent); margin:15px 0 8px }
+#pub-files li { display:grid; grid-template-columns:minmax(0,1fr) minmax(100px,1fr) auto; align-items:center; border-top:1px solid var(--line); margin-top:12px; padding-top:12px; gap:14px; overflow-wrap:anywhere; font-size:.92rem }
+#pub-files small { display:block }
+.pub-sent { color:var(--accent) }
+.pub-skipped { color:var(--warn) }
+.pub-busy { color:var(--blue) }
+@media(max-width:950px) {
+  .ops-grid { grid-template-columns:1fr }
+  #ops-breakdown { max-width:520px; margin-inline:auto }
+  .metric-row { gap:10px }
+  .ops-metric { padding:15px }
+  .ops-metric svg { right:11px; top:16px; width:19px; height:19px }
+  .toolbar nav { gap:11px }
+  .toolbar nav button { font-size:.9rem; gap:4px; padding-inline:2px }
+  .toolbar #refresh span { display:none }
+  #policy-list li { grid-template-columns:40px 20px minmax(140px,1fr) minmax(117px,1fr) auto auto; padding-inline:6px 12px; gap:10px }
+  .ops-line { font-size:.84rem; column-gap:5px }
+}
+@media(max-width:780px) {
+  .toolbar { display:grid; grid-template-columns:minmax(0,1fr) auto; margin:14px 0 20px; gap:6px }
+  .toolbar nav { margin:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px; border:none }
+  .toolbar nav button { border-bottom-width:2px; padding:7px 0; min-height:42px }
+  .toolbar nav button[aria-pressed=true] { background:#163039; color:var(--accent) }
+  .toolbar #refresh { padding:7px }
+  .metric-row { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .ops-line:first-child { display:none }
+  .ops-line { grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; text-align:left; padding-block:16px }
+  .ops-line>:first-child { grid-column:span 2 }
+  .ops-line>:nth-child(2) { text-align:right; grid-column:span 2 }
+  .ops-line .ops-label { display:block; font-size:.78rem }
+  .ops-line>:last-child { grid-column:span 2 }
+  #policy-list li { grid-template-columns:38px 20px minmax(0,1fr) auto; gap:7px; padding-block:12px }
+  #policy-list .policy-health { grid-column:3; grid-row:2 }
+  .policy-toggle { grid-column:4; grid-row:1 }
+  .policy-shift { grid-column:4; grid-row:2 }
+  #policy-list small { font-size:.8rem }
+  #policy-list .handle,.policy-slot { grid-row:span 2 }
+}
+@media(max-width:600px) {
+  .toolbar nav { gap:3px }
+  .toolbar nav button { font-size:.86rem }
+  .ops-block { padding:15px }
+  .ops-metric { padding:13px }
+  .ops-metric svg { display:none }
+  .ops-metric small { font-size:.78rem }
+  .ops-pop { grid-template-columns:19px minmax(0,1fr) 48px 48px; gap:6px; font-size:.85rem }
+  .ops-pop>*:nth-child(3) { display:none }
+  .seg button { padding-inline:10px; min-height:40px }
+  #ops-breakdown { gap:10px; grid-template-columns:41% minmax(0,1fr); margin-top:17px }
+  .ops-legend { font-size:.82rem }
+  .ops-ring small { font-size:.73rem }
+  #policy-actions .actions,.pub-bar .actions { width:100%; justify-content:flex-end }
+  #policy-list li { grid-template-columns:29px 22px minmax(0,1fr) auto; gap:5px }
+  #pub-state { font-size:.92rem; column-gap:9px }
+  .policy-slot { font-size:.88rem }
+  #policy-list .ops-dot { gap:5px; font-size:.92rem }
+  .policy-health { font-size:.82rem }
+  #pub-files li { grid-template-columns:minmax(0,1fr) auto; gap:5px }
+  #pub-files li>:nth-child(2) { grid-row:2 }
+  #pub-files li button { grid-row:1/3; grid-column:2 }
+}
+@media(max-width:400px) {
+  .toolbar nav .count { display:none }
+  .ops-metric { padding:11px }
+  .ops-legend { font-size:.76rem }
+  .ops-dot { gap:5px }
+  .ops-ring b { font-size:1.04rem }
+  #policy-head { gap:0 }
+  #policy-head .ops-check { font-size:.89rem }
+  .policy-shift { gap:3px }
+  .policy-shift button { width:40px }
+  .policy-toggle { min-width:82px; gap:6px; font-size:.8rem }
+  .ops-line { column-gap:5px }
+}
 </style>
 </head>
 <body>
@@ -270,7 +429,7 @@ dialog details small { display:block; margin-top:6px }
 </header>
 <div class="wrap">
   <form id="unlock" class="panel">
-    <div><h2>进入管理后台</h2><p class="muted">审核账号、分配权限和处理谱面申请</p></div>
+    <div><h2>进入管理后台</h2><p class="muted">审核账号与谱面，管理下载线路，查看联机数据</p></div>
     <label>管理员令牌<input id="secret" type="password" autocomplete="off" required></label>
     <output role="alert"></output>
     <button class="primary">进入管理</button>
@@ -279,9 +438,12 @@ dialog details small { display:block; margin-top:6px }
   <main id="console" hidden>
     <div class="row toolbar">
       <nav aria-label="管理内容">
+        <button id="dashboard-tab" aria-pressed="false" aria-controls="dashboard-panel">运营看板</button>
         <button id="account-tab" aria-pressed="true" aria-controls="account-panel">账号管理 <span class="count" id="pending-count"></span></button>
         <button id="request-tab" aria-pressed="false" aria-controls="request-panel">谱面申请 <span class="count" id="review-count"></span></button>
-        <button id="stats-tab" aria-pressed="false" aria-controls="stats-panel">数据统计</button>
+        <button id="publish-tab" aria-pressed="false" aria-controls="publish-panel">上传谱面</button>
+        <button id="routes-tab" aria-pressed="false" aria-controls="routes-panel">下载线路</button>
+        <button id="stats-tab" aria-pressed="false" aria-controls="stats-panel">统计明细</button>
       </nav>
       <button id="refresh" class="plain" aria-label="刷新列表"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1.1 6M20 4v6h-6"/></svg><span>刷新列表</span></button>
     </div>
@@ -344,6 +506,104 @@ dialog details small { display:block; margin-top:6px }
     <section id="request-panel" hidden>
       <h2>谱面上传申请</h2>
       <div id="request-list"></div>
+    </section>
+    <section id="dashboard-panel" hidden>
+      <div class="row">
+        <div><h2>运营看板</h2><p id="ops-time" class="muted"></p></div>
+        <div id="ops-period" class="seg" role="group" aria-label="统计范围">
+          <button data-days="1" aria-pressed="false">今天</button>
+          <button data-days="7" aria-pressed="true">近 7 天</button>
+          <button data-days="30" aria-pressed="false">近 30 天</button>
+        </div>
+      </div>
+      <div id="ops-content" hidden>
+        <div class="metric-row" id="ops-metrics"></div>
+        <div class="ops-grid">
+          <div class="panel ops-block">
+            <div class="row"><h3>活跃趋势</h3>
+              <div class="seg" id="ops-series" role="group" aria-label="趋势指标">
+                <button data-series="downloads" aria-pressed="true">下载</button><button data-series="rounds" aria-pressed="false">局数</button>
+                <button data-series="plays" aria-pressed="false">人次</button>
+              </div>
+            </div>
+            <div id="ops-inspect" aria-live="polite"></div>
+            <div id="ops-trend" role="group" aria-label="各时段统计，方向键切换时段"></div>
+          </div>
+          <div class="panel ops-block">
+            <div class="row"><h3>下载流量分布</h3><span id="ops-weight" class="muted"></span></div>
+            <div id="ops-breakdown"></div>
+            <p class="muted" id="ops-bandwidth"></p>
+          </div>
+        </div>
+        <div class="panel ops-block">
+          <div class="row"><h3>线路表现</h3><button id="ops-to-routes" class="link">调整下载线路 <span aria-hidden="true">→</span></button></div>
+          <div class="route-report" id="ops-report"></div>
+          <p class="muted ops-note" id="ops-method"></p>
+        </div>
+        <div class="ops-grid">
+          <div class="panel ops-block">
+            <div class="row"><h3>热门谱面</h3><button class="link" id="ops-to-details">查看明细 <span aria-hidden="true">→</span></button></div>
+            <div id="ops-top"></div>
+          </div>
+          <div class="panel ops-block">
+            <div class="row"><h3>账号与审核</h3><span class="muted">当前状态</span></div>
+            <div id="ops-queue"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="routes-panel" hidden>
+      <div class="row"><div><h2>下载线路</h2><p class="muted">新下载从上往下尝试。拖动左侧手柄或使用箭头调整顺序。</p></div>
+        <button class="link" id="routes-to-ops">查看线路表现 <span aria-hidden="true">→</span></button></div>
+      <p id="policy-error" class="ops-note" role="alert" hidden></p>
+      <div id="policy-content" hidden>
+        <div class="panel">
+          <div class="ops-block row" id="policy-head">
+            <strong id="policy-count"></strong>
+            <label class="ops-check"><input type="checkbox" id="policy-auto">故障自动跳过</label>
+          </div>
+          <ol id="policy-list" aria-label="下载优先级"></ol>
+          <div class="row ops-block" id="policy-actions">
+            <span id="policy-status" role="status"></span>
+            <div class="actions">
+              <button id="policy-undo">重新读取</button>
+              <button id="policy-save" class="primary">保存设置</button>
+            </div>
+          </div>
+        </div>
+        <div class="ops-advice">
+          <h3>生效范围</h3>
+          <p>设置只影响正式谱库。新版 ADX、Maj 和网页会按保存的顺序逐条尝试。旧版仍按内置顺序下载，关闭原站会影响只支持直连的旧版。已签发的短期链接在到期前仍可用。</p>
+          <p>开启自动跳过后，线路失败会为该账号暂避 90 秒。90 秒内连续有 3 个不同账号失败时，该线路全局暂避 90 秒。单个谱包缺失不计入故障。</p>
+          <p>没有其他可用线路时会重试已启用的线路。关闭自动跳过后，单次下载失败仍会尝试下一条。手动停用的线路不会自动恢复。</p>
+        </div>
+      </div>
+    </section>
+    <section id="publish-panel" hidden>
+      <div class="row"><div><h2>上传谱面</h2><p class="muted">管理员直接发布至正式谱库。其他玩家刷新后即可看到新谱。</p></div></div>
+      <div class="panel ops-block">
+        <div id="pub-drop">
+          <svg aria-hidden="true" viewBox="0 0 32 32"><path d="M16 20V4M9 11l7-7 7 7M5 19v6q0 2 2 2h18q2 0 2-2v-6"/></svg>
+          <h3>拖入单曲 ZIP，或从电脑选择</h3>
+          <p class="muted">支持多选，每个文件不超过 24 MiB。每包放一份 maidata.txt 和对应的 track 音乐文件。</p>
+          <input type="file" id="pub-picker" accept=".zip,application/zip" multiple hidden>
+          <button id="pub-select">选择谱包</button>
+        </div>
+        <div class="row pub-bar">
+          <div><strong id="pub-state" role="status">尚未添加谱包</strong>
+            <p class="muted">开始后逐个比对谱面和音乐，重复内容自动跳过。</p>
+          </div>
+          <div class="actions">
+            <button id="pub-clear" class="plain" disabled>清空列表</button>
+            <button id="pub-retry" hidden>重试失败项</button>
+            <button id="pub-stop" hidden>本首完成后暂停</button>
+            <button id="pub-send" class="primary" disabled>开始上传</button>
+          </div>
+        </div>
+        <progress id="pub-progress" max="1" value="0" hidden aria-label="上传批次进度"></progress>
+        <ul id="pub-files" aria-label="谱包队列"></ul>
+      </div>
+      <p class="ops-note muted">上传期间请保持页面打开，可以切换后台标签。清空列表只会移除本次记录，已发布的谱面会保留。</p>
     </section>
     <section id="stats-panel" hidden>
       <div class="row">
@@ -896,7 +1156,498 @@ byId('stats-reset').onclick = () => {
   statsMode(statsView);
 };
 for (const id of ['stats-order','stats-days']) byId(id).onchange = () => loadStats();
-const areas = ['account','request','stats'];
+const operations = (() => {
+  const routes = {
+    mirror: ['镜像站','#65dfcf','独立谱包镜像'],
+    cloudflare: ['Cloudflare','#90c1ff','从 Cloudflare 分发谱包'],
+    oss: ['OSS','#ffc47a','按需获取临时下载地址'],
+    gateway: ['原站','#c1a6ff','占用联机服务器带宽']
+  };
+  const signed = n => number(n ?? 0);
+  const fmt = ms => zone.format(ms).slice(0,16);
+  const sizeText = bytes => {
+    const i = Math.max(0, Math.min(4, Math.floor(Math.log2(bytes || 1) / 10)));
+    return Number(((bytes || 0)/1024**i).toFixed(i ? 2 : 0)) + ' ' + ['B','KiB','MiB','GiB','TiB'][i];
+  };
+  const percent = (part, total) => total ? Number((100 * part / total).toFixed(1)) + '%' : '—';
+  const icon = path => {
+    const svg = document.createElementNS(document.querySelector('svg.logo').namespaceURI,'svg');
+    const line = document.createElementNS(svg.namespaceURI,'path');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('aria-hidden','true');
+    line.setAttribute('d',path);
+    svg.append(line);
+    return svg;
+  };
+  function nameOf(mode, tag='span') {
+    const node = element(tag, routes[mode][0], 'ops-dot');
+    node.style.setProperty('--route', routes[mode][1]);
+    return node;
+  }
+  function badge(row, now, skip=true) {
+    const paused = skip && row.until > now;
+    const [text, cls] = !row.configured ? ['未配置',''] : !row.enabled ? ['已停用',''] :
+      paused ? ['暂避 ' + Math.ceil((row.until - now)/1000) + ' 秒','paused'] :
+      skip && row.affected ? ['局部暂避','paused'] : ['已启用','open'];
+    return element('span',text,'ops-pill ' + cls);
+  }
+  const setPressed = (id, key, value) => {
+    for (const btn of byId(id).children) btn.setAttribute('aria-pressed', String(btn.dataset[key] === String(value)));
+  };
+  let snapshot, days = 7, series = 'downloads', requestId = 0;
+  const metric = (label, total, detail, color, path) => {
+    const block = element('div','','panel ops-metric');
+    block.style.setProperty('--metric',color);
+    block.append(element('span',label),icon(path),element('strong',signed(total)),element('small',detail));
+    return block;
+  };
+  function drawTrend() {
+    if (!snapshot) return;
+    const { trend, days } = snapshot;
+    const target = byId('ops-trend');
+    const peak = Math.max(1, ...trend.map(t => t[series]));
+    const color = { downloads:'#65dfcf', rounds:'#90c1ff', plays:'#c1a6ff' }[series];
+    target.style.setProperty('--bar',color);
+    const inspect = (i, focus = false) => {
+      const children = [...target.children];
+      if (!children[i]) return;
+      for (const [index, child] of children.entries()) {
+        child.tabIndex = i === index ? 0 : -1;
+        child.setAttribute('aria-pressed',String(i === index));
+      }
+      byId('ops-inspect').textContent = children[i].getAttribute('aria-label');
+      if (focus) children[i].focus();
+    };
+    target.replaceChildren();
+    trend.forEach((t,i) => {
+      const label = days === 1 ? fmt(t.at).slice(-5) : fmt(t.at).slice(5,10).replace('-','/');
+      const text = label + '　' + (t.available ? '下载 ' + signed(t.downloads) + '  ·  局数 ' + signed(t.rounds) +
+        '  ·  游玩 ' + signed(t.plays) + ' 人次' : '该时段尚未开始记录');
+      const node = button('',() => inspect(i));
+      node.setAttribute('aria-label',text);
+      node.onpointerenter = () => { if (!target.contains(document.activeElement)) inspect(i); };
+      node.onfocus = () => inspect(i);
+      node.onkeydown = e => {
+        if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+        e.preventDefault();
+        inspect(e.key === 'Home' ? 0 : e.key === 'End' ? trend.length-1 : i+(e.key === 'ArrowLeft' ? -1 : 1), true);
+      };
+      const bar = element('i');
+      bar.style.height = t.available ? t[series]*96/peak + '%' : '0%';
+      if (!t.available) bar.style.background = '#52637a';
+      node.append(bar);
+      const step = Math.ceil(trend.length / 5), last = trend.length-1;
+      if (!i || i === last || (i%step === 0 && last-i >= step)) node.append(element('span',label));
+      target.append(node);
+    });
+    inspect(trend.length-1);
+  }
+  function drawReport(data) {
+    const rows = data.routing.routes.map(r => ({ ...r, ...data.routes.find(d => d.route === r.mode) }));
+    const sum = key => rows.reduce((n,r) => n + (r[key] || 0),0);
+    const bytes = sum('bytes'), gatewayBytes = rows.find(r => r.mode==='gateway')?.bytes ?? 0;
+    byId('ops-weight').textContent = sizeText(bytes);
+    const ring = element('div','','ops-ring');
+    const center = element('div');
+    center.append(element('b',percent(bytes-gatewayBytes,bytes)),element('small','非原站占比'));
+    ring.append(center);
+    const legend = element('div'), stops = [];
+    let start = 0;
+    for (const row of rows) {
+      const part = bytes ? (row.bytes || 0) * 100 / bytes : 0;
+      if (part) stops.push(routes[row.mode][1] + ' ' + start + '% ' + (start+part) + '%');
+      start += part;
+      const line = element('div','','ops-legend');
+      line.append(nameOf(row.mode),element('span',percent(row.bytes || 0,bytes)));
+      legend.append(line);
+    }
+    ring.style.setProperty('--ring',stops.length ? 'conic-gradient(' + stops.join(',') + ')' : 'var(--line)');
+    byId('ops-breakdown').replaceChildren(ring,legend);
+    byId('ops-bandwidth').textContent = '原站传输 ' + sizeText(gatewayBytes) + '　·　换线后成功 ' + signed(sum('recovered')) + ' 次';
+    const table = byId('ops-report');
+    const header = element('div','','ops-line');
+    const fields = ['线路','当前状态','成功','失败','缺包','超时','校验异常','平均用时','成功传输量'];
+    header.append(...fields.map(f => element('span',f)));
+    header.setAttribute('aria-hidden','true');
+    table.replaceChildren(header);
+    for (const row of rows) {
+      const line = element('div','','ops-line');
+      line.append(nameOf(row.mode),badge(row,data.routing.serverNow,data.routing.autoSkip));
+      [signed(row.successes), signed(row.failures), signed(row.missing), signed(row.timeouts), signed(row.integrity),
+        row.timed ? (row.elapsed/row.timed/1000).toFixed(2) + ' s' : '—',sizeText(row.bytes)].forEach((v,i) => {
+          const col = element('span');
+          col.append(element('span',fields[i+2],'ops-label'),v);
+          line.append(col);
+        });
+      table.append(line);
+    }
+    byId('ops-method').textContent = '线路与小时数据从 ' + fmt(data.deliverySince) +
+      ' 起记录。失败含超时和校验异常，不含缺包。耗时、失败和换线依赖新版回执，成功传输量按完整谱包估算，实际计费以服务商为准。';
+  }
+  function drawDashboard(data) {
+    const { counters:c, members:m, top:ranking } = data;
+    byId('ops-time').textContent = fmt(data.from).slice(0,10) + ' 至 ' + fmt(data.now) + '（北京时间）';
+    byId('ops-metrics').replaceChildren(
+      metric('谱库下载',c.downloads,'覆盖 ' + signed(c.downloadedCharts) + ' 张谱面','#65dfcf','M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'),
+      metric('联机局数',c.rounds,'游玩 ' + signed(c.playedCharts) + ' 张谱面','#90c1ff','M6 4v16l14-8Z'),
+      metric('游玩人次',c.plays,'参局身份 ' + signed(c.sessions) + ' 个','#c1a6ff','M4 20c0-7 12-7 12 0M6 8a4 4 0 1 0 8 0 4 4 0 1 0-8 0M17 5q6 3 0 6M18 15q3 1 3 5'),
+      metric('新增注册',m.registrations,'当前账号 ' + signed(m.total) + ' 个','#ffc47a','M3 20c0-7 12-7 12 0M5 8a4 4 0 1 0 8 0 4 4 0 1 0-8 0M19 7v6m-3-3h6'));
+    drawTrend();
+    drawReport(data);
+    const list = byId('ops-top');
+    const topRow = (i,title,count,plays) => {
+      const line = element('div','','ops-pop');
+      const name = element('span',title);
+      name.title = title;
+      const track = element('i'), bar = element('b');
+      bar.style.width = 100 * (count || 0) / Math.max(1,ranking[0]?.downloads || 0) + '%';
+      if (i) { track.append(bar); track.setAttribute('aria-hidden','true'); }
+      line.append(element('span',i || '#'), name, i ? track : element('span'), element('span',i ? signed(count) : '下载'),element('span',i ? signed(plays) : '人次'));
+      list.append(line);
+    };
+    list.replaceChildren();
+    if (ranking.length) topRow(0,'谱面');
+    else list.append(element('p','所选时段暂无下载或游玩记录。','muted ops-note'));
+    ranking.forEach((r,i) => topRow(i+1,r.title || '未命名谱面',r.downloads,r.plays));
+    const queue = byId('ops-queue');
+    queue.replaceChildren();
+    for (const [k,n] of [['可用账号',m.active],['账号总数',m.total]]) {
+      const line = element('div','','row');
+      line.append(element('span',k,'muted'),element('strong',signed(n)));
+      queue.append(line);
+    }
+    for (const [area,label,n] of [['account','待审核账号',m.pending],['request','待审核谱面',m.reviews]]) {
+      const btn = button(label,() => {
+        byId(area+'-tab').click();
+        if (area === 'account') {
+          view = 'pending';
+          byId('filter').value = '';
+          byId('period').value = '0';
+          byId('granted').value = '';
+        }
+        refresh().catch(e => notify(e.message,true));
+      });
+      btn.append(element('span',signed(n) + '  →','ok'));
+      queue.append(btn);
+    }
+    queue.append(element('p','按结算上报累计联机局数和人次。同一昵称重新进房会产生新的参局身份。','muted'));
+  }
+  async function dashboard() {
+    const id = ++requestId;
+    byId('ops-time').textContent = '读取统计中…';
+    byId('ops-content').hidden = true;
+    try {
+      const result = await call('/dashboard?days=' + days);
+      if (id !== requestId) return;
+      snapshot = result;
+      drawDashboard(result);
+      byId('ops-content').hidden = false;
+    } catch (error) {
+      if (id === requestId) byId('ops-time').textContent = '无法加载看板。' + error.message;
+    }
+  }
+  for (const node of byId('ops-period').children) node.onclick = () => {
+    days = Number(node.dataset.days);
+    setPressed('ops-period','days',days);
+    dashboard();
+  };
+  for (const node of byId('ops-series').children) node.onclick = () => {
+    series = node.dataset.series;
+    setPressed('ops-series','series',series);
+    drawTrend();
+  };
+  byId('ops-to-routes').onclick = () => byId('routes-tab').click();
+  byId('ops-to-details').onclick = () => {
+    byId('stats-days').value = String(days);
+    statsOffset = 0;
+    byId('stats-order').replaceChildren();
+    byId('stats-tab').click();
+  };
+  byId('routes-to-ops').onclick = () => byId('dashboard-tab').click();
+  const policyPath = '/download-routing';
+  const list = byId('policy-list'), auto = byId('policy-auto');
+  let saved, draft, busy = false, received = 0, drag = null, dirty = false;
+  const policyInput = data => ({
+    revision: data.revision, autoSkip: data.autoSkip, routes: data.routes.map(({mode, enabled}) => ({mode, enabled}))
+  });
+  const policyNow = () => saved.serverNow + Math.max(0,Date.now()-received);
+  function updateActions() {
+    const enabled = draft.routes.filter(r => r.enabled && r.configured);
+    dirty = JSON.stringify(policyInput(saved)) !== JSON.stringify(policyInput(draft));
+    const invalid = enabled.length === 0;
+    byId('policy-save').disabled = !dirty || busy || invalid;
+    byId('policy-undo').disabled = busy;
+    byId('policy-undo').textContent = dirty ? '撤销更改' : '重新读取';
+    byId('policy-count').textContent = '已启用 ' + enabled.length + ' 条线路';
+    byId('policy-status').textContent = invalid ? '请保留至少一条已配置的线路。' : dirty ?
+      '更改尚未保存' + (!enabled.some(r => r.mode === 'gateway') ? '。原站停用后，部分旧版将无法下载。' : '') :
+      saved.updatedAt ? '上次保存于 ' + fmt(saved.updatedAt) : '当前使用默认顺序';
+    byId('policy-status').classList.toggle('dirty',dirty);
+    auto.disabled = busy;
+  }
+  function place(from, to, focus) {
+    if (busy || to < 0 || to >= draft.routes.length || from === to) return;
+    const [row] = draft.routes.splice(from,1);
+    draft.routes.splice(to,0,row);
+    drawPolicy();
+    if (focus) {
+      const controls = list.children[to].querySelectorAll('.policy-shift button');
+      (controls[focus-1].disabled ? controls[2-focus] : controls[focus-1]).focus({preventScroll:true});
+    }
+  }
+  function movePointer(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const children = [...list.children];
+    const index = children.findIndex(node => node.getBoundingClientRect().bottom > e.clientY);
+    drag.to = index < 0 ? children.length-1 : index;
+    children.forEach((node,i) => {
+      node.classList.toggle('above',i === drag.to && drag.to < drag.from);
+      node.classList.toggle('below',i === drag.to && drag.to > drag.from);
+    });
+  }
+  function stopPointer(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { from, to } = drag;
+    drag = null;
+    for (const node of list.children) node.classList.remove('above','below','drag');
+    if (e.type === 'pointerup') place(from,to);
+  }
+  function handleFor(i) {
+    const handle = element('span','','handle');
+    handle.title = '拖动调整顺序';
+    handle.setAttribute('aria-hidden','true');
+    const dots = icon('');
+    for (const x of [9,15]) for (const y of [6,12,18]) {
+      const dot = document.createElementNS(dots.namespaceURI,'circle');
+      dot.setAttribute('cx',x); dot.setAttribute('cy',y); dot.setAttribute('r',1.6); dots.append(dot);
+    }
+    handle.append(dots);
+    handle.onpointerdown = e => {
+      if (busy || drag || e.button !== 0 || !e.isPrimary) return;
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      drag = { id:e.pointerId, from:i, to:i };
+      list.children[i].classList.add('drag');
+    };
+    handle.onpointermove = movePointer;
+    handle.onpointercancel = handle.onlostpointercapture = handle.onpointerup = stopPointer;
+    return handle;
+  }
+  function health(row, node) {
+    const now = policyNow();
+    const expiry = draft.autoSkip && row.until > now;
+    node.replaceChildren(badge(row,now,draft.autoSkip));
+    if (row.enabled && row.configured && draft.autoSkip && (expiry || row.affected)) {
+      const reset = button('清除暂避',() => updatePolicy('reset',row.mode),'link');
+      reset.disabled = busy || dirty;
+      reset.setAttribute('aria-label','清除' + routes[row.mode][0] + '的暂避');
+      node.append(reset);
+    }
+    const last = Math.max(row.lastOk,row.lastFailure);
+    node.append(element('small',!row.configured ? '需先在服务器配置' :
+      last ? (last === row.lastOk ? '最近成功 ' : '最近故障 ') + fmt(last).slice(5) : '暂无传输记录'));
+  }
+  function drawPolicy() {
+    auto.checked = draft.autoSkip;
+    updateActions();
+    const items = draft.routes.map((row,i) => {
+      const item = element('li');
+      item.dataset.mode = row.mode;
+      const label = routes[row.mode][0];
+      const desc = element('div');
+      desc.append(nameOf(row.mode,'strong'),element('small',routes[row.mode][2]));
+      const status = element('div','','policy-health');
+      health(row,status);
+      const group = element('div','','policy-shift');
+      for (const delta of [-1,1]) {
+        const direction = delta < 0 ? '上移' : '下移';
+        const btn = button('',() => place(i,i+delta,delta < 0 ? 1 : 2));
+        btn.title = direction + label;
+        btn.setAttribute('aria-label',btn.title);
+        btn.append(icon(delta < 0 ? 'M6 14l6-6 6 6' : 'M6 10l6 6 6-6'));
+        btn.disabled = busy || i+delta < 0 || i+delta >= draft.routes.length;
+        group.append(btn);
+      }
+      const toggle = button(row.enabled ? '启用' : '停用',() => {
+        row.enabled = !row.enabled;
+        drawPolicy();
+        list.children[i].querySelector('.policy-toggle').focus({preventScroll:true});
+      },'policy-toggle');
+      toggle.disabled = busy;
+      toggle.setAttribute('role','switch');
+      toggle.setAttribute('aria-checked',String(row.enabled));
+      toggle.setAttribute('aria-label','启用' + label);
+      item.append(handleFor(i),element('span',String(i+1).padStart(2,'0'),'policy-slot'),desc,status,group,toggle);
+      return item;
+    });
+    list.replaceChildren(...items);
+  }
+  async function updatePolicy(action = 'read', mode) {
+    if (busy || drag) return;
+    if (dirty && action === 'read') {
+      notify('有未保存的更改。请先保存或撤销。');
+      return;
+    }
+    busy = true;
+    const error = byId('policy-error');
+    if (draft) drawPolicy();
+    error.hidden = true;
+    try {
+      const changed = action === 'save';
+      const data = changed ? await call(policyPath,'POST',policyInput(draft)) :
+        action === 'reset' ? await call(policyPath+'/reset','POST',{mode}) : await call(policyPath);
+      received = Date.now();
+      saved = data;
+      draft = structuredClone(data);
+      byId('policy-content').hidden = false;
+      if (changed) notify('已保存，下一次请求下载计划时生效。');
+      if (action === 'reset') notify('该线路已恢复尝试。');
+    } catch (e) {
+      error.hidden = false;
+      error.textContent = e.message;
+    } finally {
+      busy = false;
+      if (draft) drawPolicy();
+    }
+  }
+  auto.onchange = () => { draft.autoSkip = auto.checked; drawPolicy(); };
+  byId('policy-save').onclick = () => updatePolicy('save');
+  byId('policy-undo').onclick = () => updatePolicy('revert');
+  setInterval(() => {
+    if (!draft || busy || drag || byId('routes-panel').hidden || document.hidden) return;
+    if (!dirty && Date.now()-received > 30000 && byId('policy-error').hidden &&
+        !list.contains(document.activeElement)) return void updatePolicy();
+    draft.routes.forEach((row,i) => {
+      if (row.until && !list.children[i].contains(document.activeElement)) {
+        if (row.until <= policyNow()) { row.until = 0; row.affected = 0; }
+        health(row,list.children[i].querySelector('.policy-health'));
+      }
+    });
+  },1000);
+  const queue = [], files = byId('pub-files'), picker = byId('pub-picker'), drop = byId('pub-drop');
+  let uploading = false, pause = false;
+  const tally = state => queue.filter(item => item.state === state).length;
+  function updateQueue() {
+    const waiting = tally('waiting'), failed = tally('failed'), sent = tally('sent'), skipped = tally('skipped');
+    const total = queue.length, progress = byId('pub-progress');
+    const summary = byId('pub-state');
+    summary.replaceChildren();
+    if (!total) summary.textContent = '尚未添加谱包';
+    else for (const label of ['共 ' + total + ' 个','已发布 ' + sent,'跳过 ' + skipped,'失败 ' + failed,'待传 ' + waiting]) {
+      summary.append(element('span',label));
+    }
+    progress.max = Math.max(1,total);
+    progress.value = failed + sent + skipped;
+    progress.hidden = !total;
+    byId('pub-clear').disabled = uploading || !total;
+    byId('pub-send').hidden = uploading;
+    byId('pub-send').disabled = !waiting;
+    byId('pub-select').disabled = uploading;
+    byId('pub-stop').hidden = !uploading;
+    byId('pub-stop').disabled = pause;
+    byId('pub-retry').hidden = uploading || !queue.some(item => item.state === 'failed' && item.valid);
+    for (const item of queue) item.remove.disabled = uploading;
+  }
+  function setFile(item, state, text) {
+    item.state = state;
+    item.message.textContent = text;
+    item.message.className = 'pub-' + state;
+  }
+  function addFiles(input) {
+    if (uploading) return;
+    const batch = document.createDocumentFragment();
+    for (const file of input) {
+      const valid = /\.zip$/i.test(file.name) && file.size > 0 && file.size <= 24*1024**2;
+      const li = element('li'), name = element('div',file.name);
+      name.append(element('small',sizeText(file.size)));
+      const item = { file, valid, message:element('span') };
+      item.remove = button('移除',() => {
+        queue.splice(queue.indexOf(item),1);
+        li.remove();
+        updateQueue();
+      },'plain');
+      item.remove.setAttribute('aria-label','从列表移除 ' + file.name);
+      if (!valid) setFile(item,'failed','请选择非空、24 MiB 以内的单曲 ZIP。');
+      else setFile(item,'waiting','等待上传');
+      li.append(name,item.message,item.remove);
+      queue.push(item);
+      batch.append(li);
+    }
+    files.append(batch);
+    updateQueue();
+  }
+  async function publishFile(item) {
+    setFile(item,'busy','正在比对谱面和音乐…');
+    const { fingerprintChartZip } = await import('/library/fingerprint.mjs');
+    let pair;
+    try {
+      pair = await fingerprintChartZip(new Uint8Array(await item.file.arrayBuffer()));
+    } catch (e) {
+      item.valid = false;
+      throw new Error(/[\u4e00-\u9fff]/.test(e.message) ? e.message : '无法读取这个 ZIP，请检查压缩包是否损坏或加密。');
+    }
+    const match = await call('/library/duplicates?' + new URLSearchParams(pair));
+    if (match.chart) {
+      setFile(item,'skipped','已存在 · ' + (match.chart.title || item.file.name));
+      return;
+    }
+    setFile(item,'busy','正在上传并校验…');
+    const headers = new Headers({'Content-Type':'application/zip'});
+    headers.set('Authorization', 'Bearer ' + token);
+    const response = await fetch('/api/admin/library/charts', {
+      method:'POST', redirect:'error', cache:'no-store', credentials:'omit', signal:AbortSignal.timeout(180000),
+      headers, body:item.file
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.id) throw new Error(data?.error || '上传失败 (' + response.status + ')');
+    setFile(item,data.reused ? 'skipped' : 'sent',(data.reused ? '已存在 · ' : '已发布 · ') + (data.title || item.file.name));
+  }
+  async function publish(retry) {
+    if (uploading) return;
+    uploading = true;
+    pause = false;
+    const tasks = queue.filter(item => item.valid && item.state === (retry ? 'failed' : 'waiting'));
+    for (const item of tasks) setFile(item,'waiting','等待上传');
+    updateQueue();
+    try {
+      for (const item of tasks) {
+        if (pause) break;
+        try { await publishFile(item); }
+        catch (e) {
+          setFile(item,'failed',e.name === 'TimeoutError' ? '请求超时，可以重试，重复内容会跳过。' : e.message || '无法读取谱包');
+        }
+        updateQueue();
+      }
+    } finally {
+      uploading = false;
+      updateQueue();
+    }
+  }
+  byId('pub-select').onclick = () => picker.click();
+  picker.onchange = () => { addFiles(picker.files); picker.value=''; };
+  drop.ondragover = e => { e.preventDefault(); if (!uploading) drop.classList.add('ready'); };
+  drop.ondragleave = () => drop.classList.remove('ready');
+  drop.ondrop = e => {
+    e.preventDefault();
+    drop.classList.remove('ready');
+    addFiles(e.dataTransfer.files);
+  };
+  byId('pub-send').onclick = () => publish(false);
+  byId('pub-retry').onclick = () => publish(true);
+  byId('pub-stop').onclick = () => { pause = true; updateQueue(); };
+  byId('pub-clear').onclick = () => {
+    queue.length = 0;
+    files.replaceChildren();
+    updateQueue();
+  };
+  window.addEventListener('beforeunload',e => {
+    if (!dirty && !uploading) return;
+    e.preventDefault();
+    e.returnValue = true;
+  });
+  return { dashboard, policy:updatePolicy, hasDraft:() => dirty };
+})();
+const areas = ['dashboard','account','request','publish','routes','stats'];
 for (const area of areas) {
   byId(area + '-tab').onclick = () => {
     notify('');
@@ -906,6 +1657,9 @@ for (const area of areas) {
     }
     selection.clear();
     updateSelection();
+    byId('refresh').hidden = area === 'publish';
+    if (area === 'dashboard') operations.dashboard();
+    if (area === 'routes' && !operations.hasDraft()) operations.policy();
     if (area === 'stats') {
       if (!byId('stats-order').options.length) statsMode('charts');
       else loadStats(statsOffset);
@@ -932,7 +1686,9 @@ byId('refresh').onclick = async event => {
   const current = event.currentTarget;
   current.disabled = true;
   try {
-    if (!byId('stats-panel').hidden) await loadStats(statsOffset);
+    if (!byId('dashboard-panel').hidden) await operations.dashboard();
+    else if (!byId('routes-panel').hidden) await operations.policy();
+    else if (!byId('stats-panel').hidden) await loadStats(statsOffset);
     else { await refresh(); notify('列表已刷新。'); }
   }
   catch (error) { notify(error.message, true); }

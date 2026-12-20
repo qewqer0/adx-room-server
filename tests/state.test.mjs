@@ -6,6 +6,61 @@ import { Accounts, registrationAddress } from "../accounts.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { PlayStatistics } from "../activity-log.mjs";
 import { isIPv4 } from "node:net";
+import { DatabaseSync } from "node:sqlite";
+import { DownloadControl, modes } from "../delivery.mjs";
+
+test("routing policy is complete, persistent, versioned and never revives disabled routes", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const config = { mirror:true, cloudflare:true, oss:false };
+  const control = new DownloadControl(db, config);
+  const second = new DownloadControl(db, config);
+  const snapshot = control.report();
+  assert.deepEqual(control.order("server","one"),["mirror","cloudflare","gateway"]);
+  assert.deepEqual(control.order("pc","one"),["gateway"]);
+  assert.deepEqual(control.order("server","one",false),["gateway"]);
+  for (const routes of [[], [...snapshot.routes, snapshot.routes[0]], snapshot.routes.map(() => snapshot.routes[0]),
+    snapshot.routes.map(r => ({...r,enabled:r.mode === "oss"}))]) {
+    assert.throws(() => control.save({...snapshot,routes}),{status:400});
+  }
+  const next = control.save({...snapshot,routes:snapshot.routes.slice().reverse().map(r => ({...r,enabled:r.mode !== "mirror"}))});
+  assert.equal(next.revision,snapshot.revision+1);
+  assert.throws(() => second.save(snapshot),{status:409});
+  assert.deepEqual(new DownloadControl(db, config).order("server","one"),["gateway","cloudflare"]);
+  control.outcome("gateway","one","network");
+  assert.deepEqual(control.order("server","one"),["cloudflare"]);
+  control.outcome("cloudflare","one","timeout");
+  assert.deepEqual(control.order("server","one"),["gateway","cloudflare"]);
+  control.save({...next,autoSkip:false});
+  control.outcome("gateway","one","network");
+  assert.deepEqual(control.order("server","one"),["gateway","cloudflare"]);
+  assert.throws(() => control.clear("fake"),{status:400});
+});
+
+test("route health distinguishes one account, missing packages, successful recovery and timed probes", t => {
+  let now = 100000;
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const router = new DownloadControl(db, {mirror:true,cloudflare:true,oss:true}, () => now);
+  const mirror = () => router.report().routes[0];
+  for (const user of ["a","b","c"]) router.outcome("mirror",user,"missing");
+  assert.deepEqual(router.order("server","a"), modes);
+  for (let i = 0; i < 6; ++i) router.outcome("mirror","a","timeout");
+  assert.equal(mirror().affected,1);
+  assert.deepEqual(router.order("server","a"),modes.slice(1));
+  assert.deepEqual(router.order("server","b"),modes);
+  router.outcome("mirror","b","ok");
+  assert.equal(mirror().affected,0);
+  router.outcome("mirror","a","integrity");
+  now += 90000;
+  assert.deepEqual(router.order("server","a"),modes);
+  for (const user of ["a","b","c"]) router.outcome("mirror",user,"network");
+  assert.equal(mirror().until, now+90000);
+  assert.deepEqual(router.order("server","d"),modes.slice(1));
+  now += 90000;
+  assert.deepEqual(router.order("server","d"),modes);
+  assert.equal(mirror().affected,0);
+});
 
 test("rolling self-registration window is exact and remains atomic across overlapping requests", async t => {
   const store = new Accounts(":memory:");

@@ -417,6 +417,61 @@ def run(root):
             assert call(receipt + "?route=cloudflare", {})[0] == 200
         plan = json.loads(call(plan_path)[2])
         assert call(catalog + "/download-receipt/" + plan["receipt"] + "?route=mirror", {})[0] == 200
+        control = "/api/admin/download-routing"
+        dashboard = "/api/admin/dashboard?days=7"
+        rejected(401, control, authorized=False)
+        rejected(401, dashboard, authorized=False)
+        def admin_json(path, payload=None):
+            return json.loads(call(path, payload, authorization=admin_token)[2])
+        original = admin_json(control)
+        assert original["autoSkip"] and [x["mode"] for x in original["routes"]] == ["mirror","cloudflare","oss","gateway"]
+        def setting(revision, order, active):
+            return {"revision": revision, "autoSkip": True,
+                    "routes": [{"mode": k, "enabled": k in active} for k in order.split()]}
+        changes = setting(original["revision"], "gateway cloudflare mirror oss", ["gateway", "cloudflare"])
+        rejected(400, control, body=setting(original["revision"], "oss mirror mirror gateway", ["gateway"]), authorization=admin_token)
+        rejected(400, control, body=setting(original["revision"], "oss mirror cloudflare gateway", []), authorization=admin_token)
+        changed = admin_json(control, changes)
+        rejected(409, control, body=changes, authorization=admin_token)
+        current_path = plan_path + "&plan=2"
+        before = admin_json(dashboard)
+        assert len(before["trend"]) == 7
+        assert len(admin_json("/api/admin/dashboard?days=30")["trend"]) == 30
+        rejected(400, "/api/admin/dashboard?days=4", authorization=admin_token)
+        assert [r["mode"] for r in json.loads(call(plan_path)[2])["routes"]] == ["cloudflare"]
+        current = json.loads(call(current_path)[2])
+        assert current["mode"] == "ordered" and current["version"] == 2
+        assert [r["mode"] for r in current["routes"]] == ["gateway","cloudflare"]
+        assert "url" not in current["routes"][0]
+        link = catalog + "/download-receipt/" + current["receipt"]
+        rejected(400, link + "?route=mirror&result=ok", body={})
+        rejected(409, link + "?route=gateway&result=ok", body={})
+        rejected(400, link + "?route=cloudflare&result=timeout&ms=-1", body={})
+        rejected(404, chart_path + "&route=oss&receipt=" + current["receipt"])
+        assert call(f"{catalog}/{server_id}/download?source=server&receipt=" + current["receipt"])[2] == body
+        for _ in range(2):
+            assert call(link + "?route=gateway&result=ok&ms=310", {})[0] == 200
+        current = json.loads(call(current_path)[2])
+        link = catalog + "/download-receipt/" + current["receipt"]
+        for _ in range(2):
+            assert call(link + "?route=gateway&result=timeout&ms=25000", {})[0] == 200
+        assert [r["mode"] for r in json.loads(call(current_path)[2])["routes"]] == ["cloudflare"]
+        for _ in range(2):
+            assert call(link + "?route=cloudflare&result=ok&ms=1400", {})[0] == 200
+        after = admin_json(dashboard)
+        assert after["counters"]["downloads"] == before["counters"]["downloads"] + 2
+        routes = {r["route"]: r for r in after["routes"]}
+        assert routes["gateway"]["timeouts"] == 1 and routes["cloudflare"]["recovered"] == 1
+        assert routes["gateway"]["bytes"] >= len(body)
+        assert not any(token in json.dumps(after) for token in [admin_token, delivery_key, signing])
+        reset = admin_json(control + "/reset", {"mode":"gateway"})
+        assert reset["routes"][0]["affected"] == 0
+        only = admin_json(control, setting(changed["revision"], "mirror gateway cloudflare oss", ["mirror"]))
+        rejected(503, f"{catalog}/{server_id}/download?source=server")
+        assert [r["mode"] for r in json.loads(call(current_path)[2])["routes"]] == ["mirror"]
+        assert [r["mode"] for r in json.loads(call(plan_path)[2])["routes"]] == ["mirror"]
+        admin_json(control, setting(only["revision"], "mirror cloudflare oss gateway", ["mirror","cloudflare","oss","gateway"]))
+        print("Ordered and legacy plans, disabled endpoints, scoped cooldowns, one completion, dashboard: OK")
         zipped = fixture("Unified upload")
         _, heads, saved = call(catalog + "?source=pc", zipped)
         assert heads["X-Chart-Storage"] == "server" and json.loads(saved)["id"] == hashlib.sha256(zipped).hexdigest()
@@ -498,7 +553,7 @@ def run(root):
         def report(params=""):
             return json.loads(call(stats + params, authorization=admin_token)[2])
         summary = report()
-        assert summary["routes"]["mirror"] == 1 and summary["routes"]["cloudflare"] == 1
+        assert summary["routes"]["mirror"] == 1 and summary["routes"]["cloudflare"] == 2
         assert sum(summary["routes"].values()) == summary["totals"]["downloads"]
         assert summary["totals"]["downloads"] >= 3 and summary["totals"]["packages"] == 1, summary
         assert report("?q=PC%20upload")["items"][0]["downloads"] == 1
@@ -516,6 +571,28 @@ def run(root):
         assert report("?view=names")["items"][0]["rounds"] == 2
         assert report("?sort=plays")["items"][0]["packages"] == 1
         print("Private statistics, separate library and room counts, cross-server round receipts: OK")
+        publish = "/api/admin/library/charts"
+        duplicate = "/api/admin/library/duplicates"
+        chart = fixture("Admin publish")
+        chart_sha, music_sha = content_pair(chart)
+        check = duplicate + f"?chartSha256={chart_sha}&musicSha256={music_sha}"
+        options = {"authorization": admin_token, "registration": {"Content-Type": "application/zip"}}
+        rejected(401, publish, body=chart, authorization=renewed["token"])
+        rejected(401, check, authorized=False)
+        rejected(400, duplicate, authorization=admin_token)
+        rejected(415, publish, body=chart, authorization=admin_token)
+        rejected(400, publish, body=b"not a zip", **options)
+        assert admin_json(check)["chart"] is None
+        token = renewed["token"]  # The password change revoked the original player session.
+        revision = catalog_revision()
+        status, _, data = call(publish, chart, **options)
+        added = json.loads(data)
+        assert status == 201 and added["title"] == "Admin publish" and not added["reused"]
+        assert admin_json(check)["chart"]["id"] == added["id"] and catalog_revision() != revision
+        status, _, data = call(publish, repack(chart), **options)
+        assert status == 200 and json.loads(data)["reused"] and json.loads(data)["id"] == added["id"]
+        assert (state / "server" / "uploads" / (added["id"] + ".zip")).read_bytes() == chart
+        print("Administrator publication, ZIP validation, content preflight and repacked duplicate: OK")
     finally:
         for process in reversed(processes):
             stop(process)
