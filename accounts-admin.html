@@ -185,6 +185,19 @@ dialog details small { display:block; margin-top:6px }
 .metric { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:17px 20px }
 .metric strong { display:block; margin:3px 0; font-size:1.8rem; line-height:1.35; overflow-wrap:anywhere }
 .metric:first-child strong,.metric:nth-child(3) strong { color:var(--accent) }
+#route-stats { margin-top:14px; padding:15px 20px; border:1px solid var(--line); background:var(--panel); border-radius:12px }
+.route-title { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 12px }
+.route-bar { display:flex; height:9px; margin:12px 0 13px; overflow:hidden; background:var(--line); border-radius:5px }
+.route-bar>span,.route-label::before { background:var(--route-color) }
+[data-route=mirror] { --route-color:var(--accent) }
+[data-route=cloudflare] { --route-color:var(--blue) }
+[data-route=oss] { --route-color:var(--warn) }
+[data-route=gateway] { --route-color:#c8adff }
+.route-rows { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px }
+.route-label { display:flex; align-items:center; gap:7px; font-size:.91rem }
+.route-label::before { content:''; height:9px; width:9px; border-radius:50%; flex:none }
+.route-rows strong { margin-right:8px; font-size:1.18rem; overflow-wrap:anywhere }
+.route-rows small { white-space:nowrap }
 #stats-panel .tabs { margin-top:0 }
 #stats-list { padding:0 20px }
 .rank-row { display:grid; grid-template-columns:3rem minmax(180px,2.7fr) repeat(4,minmax(0,1fr)); align-items:center;
@@ -203,6 +216,8 @@ dialog details small { display:block; margin-top:6px }
 @media(max-width:760px) {
   .metrics { grid-template-columns:1fr 1fr; gap:9px }
   .metric { padding:13px }
+  #route-stats { margin-top:9px; padding:13px }
+  .route-rows { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .metric strong { font-size:1.5rem }
   .rank-row,.rank-row.player { grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px 6px }
   .rank-row.player { grid-template-columns:1fr 1fr 2fr }
@@ -339,6 +354,7 @@ dialog details small { display:block; margin-top:6px }
         </select>
       </div>
       <div class="metrics" id="totals"></div>
+      <section id="route-stats" aria-label="谱库下载线路占比" hidden></section>
       <p class="muted hint" id="stats-since"></p>
       <div class="tabs" id="stats-views" role="group" aria-label="统计维度">
         <button data-key="charts" aria-pressed="true">按谱面</button>
@@ -761,13 +777,39 @@ function statsMode(mode) {
   byId('stats-order').replaceChildren(...Object.entries(config.sort).map(([key,title]) => new Option(title,key)));
   loadStats(0);
 }
+function renderRoutes(routes) {
+  const panel = byId('route-stats');
+  panel.replaceChildren();
+  panel.hidden = !routes;
+  if (!routes) return;
+  const entries = [['mirror','镜像'],['cloudflare','Cloudflare'],['oss','OSS'],['gateway','原站']].map(([key,title]) =>
+    ({key,title,count:Number.isSafeInteger(routes[key]) && routes[key] > 0 ? routes[key] : 0}));
+  const total = entries.reduce((sum,item) => sum + item.count,0);
+  const heading = element('div','','route-title');
+  heading.append(element('strong','谱库下载线路'),element('small',total ? '按下载次数统计' : '该时段暂无下载'));
+  const bar = element('div','','route-bar');
+  bar.setAttribute('aria-hidden','true');
+  const rows = element('div','','route-rows');
+  for (const {key,title,count} of entries) {
+    const pct = total ? count * 100 / total : 0;
+    const segment = element('span');
+    const row = element('div');
+    segment.dataset.route = row.dataset.route = key;
+    segment.style.width = pct + '%';
+    const share = pct > 0 && pct < 0.1 ? '<0.1%' : pct.toLocaleString('zh-CN',{maximumFractionDigits:1}) + '%';
+    row.append(element('span',title,'route-label'),element('strong',number(count)),element('small',share));
+    bar.append(segment);
+    rows.append(row);
+  }
+  panel.append(heading,bar,rows);
+}
 function renderStats(data) {
   const { totals, items, total, limit, offset, view, since } = data;
   const charts = view === 'charts';
   const names = view === 'names';
   const order = byId('stats-order').value;
   const blocks = [
-    ['谱库下载',totals.downloads,'只计传输完成或客户端已确认'],
+    ['谱库下载',totals.downloads,'传输完成或客户端确认'],
     ['房间发包',totals.packages,'仅计房间发送的完整谱包'],
     ['游玩人次',totals.plays,'每人每局完赛计 1 次'],
     ['联机局数',totals.rounds,'多人开局且有人完赛']
@@ -777,12 +819,8 @@ function renderStats(data) {
     block.append(element('span', label),element('strong',number(value)),element('small',note));
     return block;
   }));
-  byId('stats-since').textContent = '从 ' + zone.format(since) + ' 开始记录，按北京时间汇总。房间发包与谱库下载分开计算。';
-  if (data.routes) {
-    const { mirror, cloudflare, oss, gateway } = data.routes;
-    byId('stats-since').textContent += ' 下载线路合计　镜像 ' + number(mirror) + '　Cloudflare ' + number(cloudflare) +
-      '　OSS ' + number(oss) + '　服务器 ' + number(gateway);
-  }
+  renderRoutes(data.routes);
+  byId('stats-since').textContent = '从 ' + zone.format(since) + ' 开始记录，按北京时间汇总。房间发包另计。';
   const header = charts ? ['#','谱面','谱库下载','房间发包','游玩人次','联机局数']
     : ['#','玩家昵称',names ? '进房次数' : '服务器','联机局数','最近完赛'];
   const fields = charts ? ['','','downloads','packages','plays','rounds'] : ['','','','rounds','lastAt'];
@@ -842,6 +880,7 @@ async function loadStats(offset=0,scroll=false) {
   } catch (error) {
     if (id !== statsRequest) return;
     byId('totals').replaceChildren();
+    renderRoutes(null);
     byId('stats-since').textContent = '';
     state.textContent = error.message + ' 请刷新重试。';
   }

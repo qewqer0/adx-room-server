@@ -37,6 +37,7 @@ interface Attachment {
   key: string; minute: number; count: number; lastScoreAt: number; seen: number;
   round: number; sequence: number; score?: Score;
   compact?: boolean; fullRound?: number; fullAt?: number;
+  lobbyPulse?: boolean; phasePulse?: boolean; fullPhase?: Phase; presence?: string;
 }
 
 // This order is part of the scoreDelta=1 protocol. Every update includes a complete player's score.
@@ -389,6 +390,8 @@ export class GameRoom {
       id = Number(decoded.id);
       const action = decoded.action;
       wire.compact = decoded.scoreDelta === 1;
+      wire.phasePulse = wire.compact && decoded.lobbyPulse === 2;
+      wire.lobbyPulse = wire.phasePulse || (wire.compact && decoded.lobbyPulse === 1);
       wire.seen = now;
       ws.serializeAttachment(wire);
       const data = object(decoded.body ?? {});
@@ -792,12 +795,19 @@ export class GameRoom {
     };
   }
 
-  // Delta frames are confined to an ordered socket after a full playing snapshot. A new socket,
-  // round change, any non-score transition and periodic refresh all send a complete baseline.
+  // Scores and explicitly negotiated idle heartbeats use an ordered socket and a phase-specific
+  // baseline. A reconnect, phase/round change, action or periodic refresh sends a full snapshot.
+  private presence(room: State, now: number) {
+    return Object.entries(room.players).map(([key, p]) => p.id + (this.connected(key, p, now) ? "+" : "-")).join(",");
+  }
+
   private sendSnapshot(ws: WebSocket, wire: Attachment, room: State, id?: number, update?: Player | null) {
     const now = Date.now();
-    if (wire.compact && update !== undefined && room.phase === "playing" &&
-        wire.fullRound === room.round && wire.fullAt && now - wire.fullAt < 30_000) {
+    const canPulse = room.phase === "lobby" ? wire.lobbyPulse : wire.phasePulse;
+    const compactUpdate = room.phase === "playing" ? update !== undefined : canPulse && update === null;
+    if (wire.compact && compactUpdate && wire.fullPhase === room.phase && wire.fullRound === room.round &&
+        wire.fullAt && now >= wire.fullAt && now - wire.fullAt < 30_000 &&
+        wire.presence === this.presence(room, now)) {
       this.serial = Math.max(this.serial + 1, now * 1000);
       const delta: (number | boolean | string)[] = [room.round, this.serial, now];
       if (update?.gameScore) {
@@ -810,8 +820,12 @@ export class GameRoom {
     const snapshot = this.snapshot(room, wire.key);
     ws.send(JSON.stringify({ id, room: snapshot }));
     if (wire.compact || wire.fullAt) {
-      wire.fullRound = wire.compact && snapshot.phase === "playing" ? room.round : undefined;
-      wire.fullAt = wire.fullRound === undefined ? undefined : now;
+      // An older spectator can see a different phase. Never base patches on that projection.
+      const eligible = wire.compact && snapshot.phase === room.phase && (room.phase === "playing" || canPulse);
+      wire.fullPhase = eligible ? room.phase : undefined;
+      wire.fullRound = eligible ? room.round : undefined;
+      wire.fullAt = eligible ? now : undefined;
+      wire.presence = eligible ? this.presence(room, now) : undefined;
       ws.serializeAttachment(wire);
     }
   }

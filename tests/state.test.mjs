@@ -145,6 +145,88 @@ test("new room instance restores latest hibernating socket score without per-upd
   assert.equal(result.room.players[0].gameScore.combo, 19);
 });
 
+test("lobby pulses need a negotiated baseline and reset on presence, action, timeout and reconnect", async () => {
+  const now = Date.now();
+  const players = Object.fromEntries(["alpha", "beta"].map(key => [key, { id: randomUUID(), name: key, roomControls: true,
+    expiry: now + 60000, seen: now, ready: false, sequence: 0, departed: false }]));
+  const fixture = emulateStorage({ code: "1742", password: "", salt: "", host: Object.keys(players)[0], phase: "lobby",
+    round: 0, startAt: null, deadline: 0, players, chart: null, charts: [], slot: "", chat: [], history: [] });
+  const [a,b] = Object.keys(players).map(key => {
+    let wire = { key, seen: now, minute: now, count: 0, lastScoreAt: 0, round: 0, sequence: 0 };
+    return { readyState: 1, got: [], deserializeAttachment: () => structuredClone(wire),
+      serializeAttachment(value) { wire = structuredClone(value); }, send(value) { this.got.push(JSON.parse(value)); } };
+  });
+  fixture.sockets.push(a,b);
+  const instance = new GameRoom(fixture.ctx, { DIRECTORY: {
+    idFromName: name => name, get: () => ({ fetch: async () => Response.json({}) })
+  } });
+  let seq = 0;
+  const ping = async (ws, cap = 1) => {
+    await instance.webSocketMessage(ws, JSON.stringify({ id: ++seq, action: "ping", scoreDelta: 1, lobbyPulse: cap }));
+    const msg = ws.got.pop();
+    assert.equal(msg.id, seq);
+    return msg;
+  };
+  assert.equal((await ping(a)).room.phase, "lobby");
+  assert.equal((await ping(a)).delta.length, 3);
+  for (let i = 0; i < 2; i++) assert.equal((await ping(b, 0)).room.phase, "lobby");
+  b.readyState = 3;
+  assert.equal((await ping(a)).room.players[1].connected, false);
+  b.readyState = 1;
+  assert.equal((await ping(a)).room.players[1].connected, true);
+  assert.equal((await ping(a)).delta.length, 3);
+  a.serializeAttachment({ ...a.deserializeAttachment(), fullAt: now - 31000 });
+  assert.equal((await ping(a)).room.phase, "lobby");
+  await instance.webSocketMessage(a, JSON.stringify({ id: ++seq, action: "chat", scoreDelta: 1, lobbyPulse: 1, body: { text: "hi" } }));
+  assert.equal(a.got.pop().room.chat.length, 1);
+  assert.equal(b.got.pop().room.chat.length, 1);
+  a.serializeAttachment({ key:"alpha", seen:now, minute:now, count:0, round:0, sequence:0, lastScoreAt:0 });
+  assert.equal((await ping(a)).room.chat.length, 1);
+});
+
+test("loading and countdown heartbeats keep startAt while transitions refresh every client", async () => {
+  const now = Date.now();
+  const players = Object.fromEntries(["host", "guest"].map(key => [key, { id: randomUUID(), name: key, roomControls: true,
+    expiry: now + 60000, seen: now, ready: true, loaded: false, leadIn: 0, sequence: 0, departed: false }]));
+  const fixture = emulateStorage({ code: "1742", password: "", salt: "", host: Object.keys(players)[0], phase: "loading",
+    round: 6, startAt: null, deadline: now + 45000, players, participants: Object.keys(players),
+    chart: null, charts: [], slot: "", chat: [], history: [{ round: 5, players: Object.values(players) }] });
+  const [a,b] = Object.keys(players).map(key => {
+    let wire = { key, seen: now, minute: now, count: 0, lastScoreAt: 0, round: 6, sequence: 0 };
+    return { readyState: 1, got: [], deserializeAttachment: () => structuredClone(wire),
+      serializeAttachment(value) { wire = structuredClone(value); }, send(value) { this.got.push(JSON.parse(value)); } };
+  });
+  fixture.sockets.push(a,b);
+  const room = new GameRoom(fixture.ctx, { DIRECTORY: {
+    idFromName: name => name, get: () => ({ fetch: async () => Response.json({}) })
+  } });
+  let seq = 0;
+  async function send(ws, action = "ping", cap = 2) {
+    const body = action === "loaded" ? { round: 6, chartId: "", leadInMs: 4200 } : {};
+    await room.webSocketMessage(ws, JSON.stringify({ id: ++seq, action, body, scoreDelta: 1, lobbyPulse: cap }));
+    const result = ws.got.pop();
+    assert.equal(result.id, seq);
+    return result;
+  }
+  assert.equal((await send(a)).room.phase, "loading");
+  assert.equal((await send(a, "state")).delta.length, 3);
+  for (let i = 0; i < 2; ++i) assert.equal((await send(b,"ping",1)).room.phase, "loading");
+  assert.equal((await send(a,"loaded")).room.players[0].loaded, true);
+  assert.equal(b.got.pop().room.players[0].loaded, true);
+  assert.equal((await send(a)).delta.length, 3);
+  const countdown = (await send(b,"loaded",1)).room;
+  assert.equal(countdown.phase, "scheduled");
+  assert.ok(countdown.startAt >= now + 7200);
+  assert.equal(a.got.pop().room.startAt, countdown.startAt);
+  assert.equal((await send(a)).delta.length, 3);
+  assert.equal((await send(b,"ping",1)).room.startAt, countdown.startAt);
+  a.serializeAttachment({ ...a.deserializeAttachment(), fullPhase: "loading" });
+  assert.equal((await send(a)).room.startAt, countdown.startAt);
+  assert.equal((await send(a,"ping",0)).room.phase, "scheduled");
+  assert.equal((await send(a)).room.phase, "scheduled");
+  assert.equal((await send(a)).delta.length, 3);
+});
+
 test("score deltas use per-socket baselines, preserve legacy results and reset on round transitions", async () => {
   const now = Date.now();
   const p = { ready: true, loaded: true, expiry: now + 90000, seen: now, sequence: 0, roomControls: true,
