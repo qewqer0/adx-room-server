@@ -560,11 +560,13 @@ class Catalog:
         if not isinstance(identities, list) or len(identities) > 50:
             raise ValueError()
         items = {}
-        with self.connect() as db:
+        # A cover match can end iteration early, including on the last row of a
+        # full page. Older sqlite3 bindings require finalizing that cursor first.
+        with self.connect() as db, closing(db.cursor()) as cursor:
             for key in identities:
                 if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}:[a-f0-9]{64}", key):
                     raise ValueError()
-                rows = db.execute("""SELECT c.id,c.metadata FROM fingerprints f JOIN charts c ON f.id=c.id
+                rows = cursor.execute("""SELECT c.id,c.metadata FROM fingerprints f JOIN charts c ON f.id=c.id
                     WHERE f.chart_sha=? AND f.music_sha=? ORDER BY c.uploaded,c.id""", key.split(":"))
                 for chart_id, raw in rows:
                     metadata = json.loads(raw)

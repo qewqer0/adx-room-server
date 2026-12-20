@@ -47,6 +47,26 @@ class CatalogTests(unittest.TestCase):
         self.data = self.root / "data"
         self.catalog = Catalog(self.data, self.root, 1024 * 1024)
 
+    def test_last_preview(self):
+        body = fixture("Page 1 last row")
+        (self.root / "with-cover.zip").write_bytes(body)
+        (self.root / "second-copy.zip").write_bytes(repack(body))
+        self.catalog.scan()
+        self.catalog.index_fingerprints()
+        chart, music = content_pair(body)
+        key = chart + ":" + music
+        missing = [f"{i:064x}:{music}" for i in range(49)]
+        # End on both a hit and a miss. A retained copy is still valid for admin statistics.
+        for page in [missing + [key], [key] + missing, [key]]:
+            result = self.catalog.admin_previews(page)
+            self.assertEqual(list(result), [key])
+            self.assertTrue(result[key]["hasCover"])
+            self.assertEqual(result[key]["levels"], {"5": "13.8"})
+        with self.assertRaises(ValueError):
+            self.catalog.admin_previews(missing + [key, key])
+        with self.assertRaises(ValueError):
+            self.catalog.admin_previews([key, "invalid"])
+
     def test_trash_survives_rescan_by_pair(self):
         body = fixture("Identical title")
         other = io.BytesIO()
@@ -70,6 +90,8 @@ class CatalogTests(unittest.TestCase):
         self.assertNotEqual(before, self.catalog.catalog_revision())
         chart, music = content_pair(body)
         self.assertTrue(self.catalog.held(chart, music))
+        key = chart + ":" + music
+        self.assertTrue(self.catalog.admin_previews([key])[key]["hasCover"])
         self.assertIsNone(self.catalog.find_content(chart, music))
         self.assertIsNone(self.catalog.find_package(hashlib.sha256(body).hexdigest(), len(body)))
         self.assertIsNone(self.catalog.find_room_package(room_digest(room_files(body)[0])))
