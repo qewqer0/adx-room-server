@@ -2,6 +2,7 @@ export interface Env {
   ROOMS: DurableObjectNamespace;
   DIRECTORY: DurableObjectNamespace;
   CHARTS: R2Bucket;
+  LIBRARY_ZIPS?: R2Bucket;
   [setting: string]: unknown;
 }
 

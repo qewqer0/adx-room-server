@@ -18,6 +18,7 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlunsplit
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -369,6 +370,14 @@ def run(root):
             assert error.code == 404
         print("Repacked chart/music duplicate preflight, direct upload, room reuse, thumbnails, filters and fallback: OK")
         stop(gateway)
+        delivery_key = secrets.token_hex(32)
+        edge = urlunsplit(("https", "archive.invalid", "", "", ""))
+        mirror = urlunsplit(("https", "mirror.invalid", "", "", ""))
+        signing = subprocess.check_output(["node", "-e",
+            "const { privateKey }=require('node:crypto').generateKeyPairSync('ed25519');"
+            "console.log(privateKey.export({type:'pkcs8',format:'der'}).toString('base64'))"]).decode().strip()
+        env.update(ADX_UNIFIED_LIBRARY="1", ADX_LIBRARY_DELIVERY_KEY=delivery_key, ADX_LIBRARY_DELIVERY_ORIGIN=edge,
+                   ADX_LIBRARY_MIRROR_ORIGIN=mirror, ADX_LIBRARY_MIRROR_SIGNING=signing, ADX_LIBRARY_REPLICATE_UPLOADS="0")
         spawn(["node", "gateway.mjs"])
         store("pc", pc_port)
         deadline = time.monotonic() + 10
@@ -386,6 +395,32 @@ def run(root):
         wait_for_events(activity_path, lambda events:
                         any(row["event"] == "completed" and row.get("chartId") == server_id for row in events))
         print("Room and download logs, offline buffering and delivery after restart: OK")
+        one = json.loads(call(catalog + "?source=all")[2])["sources"]
+        assert len(one) == 1 and one[0]["source"] == "server" and one[0]["online"]
+        assert json.loads(call(catalog + "?source=pc")[2])["sources"][0]["items"] == []
+        assert catalog_revision("?source=server") == catalog_revision()
+        chart_path = f"{catalog}/{server_id}/transfer?source=server"
+        assert json.loads(call(chart_path)[2])["mode"] == "proxy"
+        plan_path = chart_path + "&route=auto"
+        rejected(401, plan_path, authorized=False)
+        plan = json.loads(call(plan_path)[2])
+        assert plan["mode"] == "routes" and plan["sha256"] == server_id and plan["bytes"] == len(body)
+        assert [route["mode"] for route in plan["routes"]] == ["mirror", "cloudflare"]
+        assert [route["url"] for route in plan["routes"]] == [o + "/api/library/archive" for o in (mirror, edge)]
+        assert all(text not in json.dumps(plan) for text in (delivery_key, signing, token))
+        prefix, signature = plan["routes"][1]["grant"].rsplit(".", 1)
+        assert prefix.split(".")[2:] == [str(len(body)), server_id, plan["receipt"]]
+        assert signature == hmac.new(delivery_key.encode(), b"adx-archive-get-v1\n" + prefix.encode(), hashlib.sha256).hexdigest()
+        receipt = catalog + "/download-receipt/" + plan["receipt"]
+        rejected(400, receipt + "?route=other", body={})
+        for _ in range(2):
+            assert call(receipt + "?route=cloudflare", {})[0] == 200
+        plan = json.loads(call(plan_path)[2])
+        assert call(catalog + "/download-receipt/" + plan["receipt"] + "?route=mirror", {})[0] == 200
+        zipped = fixture("Unified upload")
+        _, heads, saved = call(catalog + "?source=pc", zipped)
+        assert heads["X-Chart-Storage"] == "server" and json.loads(saved)["id"] == hashlib.sha256(zipped).hexdigest()
+        print("Unified uploads, archive tickets, separate receipts and legacy download compatibility: OK")
         assert any(item["status"] == "published" for item in json.loads(call(review_admin, authorization=admin_token)[2])["requests"])
         print("Login, isolated privileges, registration controls, metadata-only review, 10-request cap and restart persistence: OK")
 
@@ -463,6 +498,8 @@ def run(root):
         def report(params=""):
             return json.loads(call(stats + params, authorization=admin_token)[2])
         summary = report()
+        assert summary["routes"]["mirror"] == 1 and summary["routes"]["cloudflare"] == 1
+        assert sum(summary["routes"].values()) == summary["totals"]["downloads"]
         assert summary["totals"]["downloads"] >= 3 and summary["totals"]["packages"] == 1, summary
         assert report("?q=PC%20upload")["items"][0]["downloads"] == 1
         assert summary["totals"]["plays"] == 0

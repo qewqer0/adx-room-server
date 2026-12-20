@@ -40,6 +40,56 @@ async function signMessage(secret: string, domain: string, body: Uint8Array) {
   return [...mac].map(x => x.toString(16).padStart(2, "0")).join("");
 }
 
+// A ticket names one immutable archive, never a URL or a player. Use different MAC domains
+// for the unprivileged read capability and the catalog's background replication.
+async function archive(request: Request, url: URL, env: Env) {
+  const store = env.LIBRARY_ZIPS;
+  const secret = env.LIBRARY_DELIVERY_KEY;
+  const write = request.method === "PUT";
+  if (!store || !isHash(secret) || url.search || (!write && request.method !== "POST") ||
+      [env.ROOM_READ_KEY, env.LIBRARY_LINK_KEY, env.PC_LINK_KEY, env.ROOM_STATS_KEY, env.REGISTRATION_FORWARD_KEY].includes(secret)) {
+    throw new HttpError(404, "Archive unavailable.");
+  }
+  const origin = request.headers.get("Origin");
+  if ((origin && (write || (origin !== url.origin && origin !== libraryOrigin(env)))) ||
+      request.headers.has("Authorization") || request.headers.has("Cookie")) {
+    throw new HttpError(403, "Use a download ticket only.");
+  }
+  const grant = write ? request.headers.get("X-Archive-Grant") ?? "" :
+    new TextDecoder().decode(await readBytes(request.body, 300));
+  const match = /^(v1\.(\d{13})\.([1-9]\d{0,7})\.([0-9a-f]{64})\.[a-f0-9-]{36})\.([a-f0-9]{64})$/.exec(grant);
+  const now = Date.now();
+  if (!match || Number(match[2]) <= now || Number(match[2]) > now + 210_000 ||
+      Number(match[3]) > 25_165_824) throw new HttpError(403, "Ticket expired or invalid.");
+  const encode = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encode.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const mac = Uint8Array.from(match[5].match(/../g)!, pair => parseInt(pair, 16));
+  const message = (write ? "adx-archive-put-v1\n" : "adx-archive-get-v1\n") + match[1];
+  if (!await crypto.subtle.verify("HMAC", key, mac, encode.encode(message))) {
+    throw new HttpError(403, "Invalid ticket.");
+  }
+  const digest = match[4];
+  const path = "library/v1/" + digest + ".zip";
+  const size = Number(match[3]);
+  if (write) {
+    if (!request.body || Number(request.headers.get("Content-Length")) !== size) throw new HttpError(400, "Length mismatch.");
+    const options: R2PutOptions = { onlyIf: { etagDoesNotMatch: "*" }, httpMetadata: { contentType: "application/zip" } };
+    options.sha256 = digest;
+    const saved = await store.put(path, request.body, options);
+    if ((saved ?? await store.head(path))?.size !== size) throw new HttpError(409, "Object mismatch.");
+    return new Response(null, { status: 204 });
+  }
+  const file = await store.get(path);
+  if (!file || file.size !== size) {
+    await file?.body.cancel();
+    throw new HttpError(404, "Archive unavailable.");
+  }
+  const headers = new Headers({ "Cache-Control": "private, no-store", "Content-Type": "application/zip",
+    "Content-Length": String(size), "X-Content-Type-Options": "nosniff", Vary: "Origin" });
+  if (origin) headers.set("Access-Control-Allow-Origin", origin);
+  return new Response(file.body, { headers });
+}
+
 // Optional statistics use the same outbound-only transport, with a dedicated key.
 // This route is not part of the public forwarding allowlist.
 export class GameRoom extends BaseRoom {
@@ -123,7 +173,7 @@ async function lookup(request: Request, url: URL, env: Env) {
   const origin = libraryOrigin(env);
   const fromLibrary = data.librarySource === "pc" || data.librarySource === "server";
   const viaBridge = !!origin && origin !== url.origin && (linked(env) || isHash(env.ROOM_READ_KEY));
-  let pc = pcLinked(env) && data.librarySource !== "server";
+  let pc = pcLinked(env) && data.librarySource !== "server" && env.PREFER_SERVER_LIBRARY !== "1";
   if (!pc && !viaBridge) return checked;
   try {
     let response: Response | undefined;
@@ -182,6 +232,7 @@ export default {
   async fetch(request: Request, env: Env) {
     try {
       const url = new URL(request.url);
+      if (url.pathname === "/api/library/archive") return await archive(request, url, env);
       if (request.method === "GET" && url.pathname === "/api/health") {
         return json({ ok: true, version: 1, transport: "websocket", roomTypes: true,
           provider: "cloudflare", library: !!env.LIBRARY_ORIGIN, link: linked(env), lookup: pcLinked(env) || (!!env.LIBRARY_ORIGIN && isHash(env.ROOM_READ_KEY)) });

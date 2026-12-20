@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { build } from "esbuild";
 import { zipSync } from "fflate";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
@@ -31,13 +31,44 @@ async function runtime(t, bindings, outboundService) {
     durableObjects: { ROOMS: { className: "GameRoom", useSQLite: true },
       DIRECTORY: { className: "RoomDirectory", useSQLite: true },
       LIBRARY_LINK: { className: "LibraryLink", useSQLite: true } },
-    r2Buckets: { CHARTS: "test-charts" }, bindings, outboundService
+    r2Buckets: { CHARTS: "test-charts", LIBRARY_ZIPS: "test-archives" }, bindings, outboundService
   }));
   t.after(() => mf.dispose());
   await mf.ready;
   return (path, init) => mf.dispatchFetch(origin + path, init);
 }
 const post = (body, player) => ({ method: "POST", headers: player ? { "X-Player": player } : {}, body: JSON.stringify(body) });
+test("private archives only accept scoped, integrity-checked tickets, independent of room objects", async t => {
+  const send = await runtime(t, { LIBRARY_ORIGIN: address, LIBRARY_DELIVERY_KEY: key }, () => assert.fail("No origin fetch"));
+  const path = "/api/library/archive";
+  const { data } = fixture();
+  function grant(op, expiry = Date.now() + 120000, hash = sha(data)) {
+    const body = ["v1", expiry, data.length, hash, randomUUID()].join(".");
+    return body + "." + createHmac("sha256", key).update("adx-archive-" + op + "-v1\n" + body).digest("hex");
+  }
+  const read = (body, headers = {}) => send(path, { method: "POST", headers, body });
+  const write = (ticket, body = data) => send(path, { method: "PUT", body, headers: { "X-Archive-Grant": ticket } });
+  const ticket = grant("get");
+  assert.equal((await send(path)).status, 404);
+  assert.equal((await read(ticket)).status, 404);
+  assert.equal((await read(grant("put"))).status, 403);
+  assert.equal((await write(ticket)).status, 403);
+  assert.equal((await read(grant("get", Date.now() - 1))).status, 403);
+  assert.equal((await read(grant("get", Date.now() + 300000))).status, 403);
+  assert.equal((await read(ticket.replace(sha(data), sha("different")))).status, 403);
+  assert.equal((await read(ticket, { Cookie: "test" })).status, 403);
+  assert.equal((await read(ticket, { Origin: "null" })).status, 403);
+  assert.equal((await write(grant("put"), data.subarray(1))).status, 400);
+  assert.equal((await write(grant("put"), Buffer.alloc(data.length))).ok, false);
+  assert.equal((await read(ticket)).status, 404);
+  assert.equal((await write(grant("put"))).status, 204);
+  assert.equal((await write(grant("put"))).status, 204);
+  const response = await read(ticket, { Origin: address });
+  assert.equal(response.headers.get("access-control-allow-origin"), address);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  assert.equal(sha(Buffer.from(await response.arrayBuffer())), sha(data));
+});
+
 test("standalone free room does not need a library, ECS or a new account", async t => {
   const send = await runtime(t, {}, () => new Response(null, { status: 501 }));
   assert.equal((await (await send("/api/health")).json()).library, false);

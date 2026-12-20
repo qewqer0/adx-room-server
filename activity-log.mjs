@@ -87,6 +87,8 @@ export class PlayStatistics {
       CREATE TABLE IF NOT EXISTS stat_intervals (
         day INTEGER NOT NULL, chart INTEGER NOT NULL, downloads INTEGER NOT NULL, oss INTEGER NOT NULL,
         packages INTEGER NOT NULL, plays INTEGER NOT NULL, rounds INTEGER NOT NULL, PRIMARY KEY(day,chart)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS stat_routes (
+        day INTEGER NOT NULL, route TEXT NOT NULL, downloads INTEGER NOT NULL, PRIMARY KEY(day,route)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS stat_players (
         day INTEGER NOT NULL, player TEXT NOT NULL, name TEXT NOT NULL, server TEXT NOT NULL,
         rounds INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY(day,player)) WITHOUT ROWID;
@@ -135,8 +137,13 @@ export class PlayStatistics {
       db.prepare(`INSERT INTO stat_intervals VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(day,chart) DO UPDATE SET downloads=downloads+excluded.downloads, oss=oss+excluded.oss,
         packages=packages+excluded.packages, plays=plays+excluded.plays, rounds=rounds+excluded.rounds`)
-        .run(day, row.id, Number(kind === "download"), Number(kind === "download" && !!event.receipt),
+        .run(day, row.id, Number(kind === "download"), Number(kind === "download" && !!event.receipt &&
+          !["cloudflare", "mirror"].includes(event.transport)),
           Number(kind === "package"), kind === "round" ? players.length : 0, Number(kind === "round"));
+      if (kind === "download" && event.receipt && ["mirror", "cloudflare"].includes(event.transport)) {
+        db.prepare("INSERT INTO stat_routes VALUES(?,?,1) ON CONFLICT(day,route) DO UPDATE SET downloads=downloads+1")
+          .run(day, event.transport);
+      }
       if (kind === "round") {
         const count = db.prepare(`INSERT INTO stat_players VALUES(?,?,?,?,1,?)
           ON CONFLICT(day,player) DO UPDATE SET rounds=rounds+1,last_at=max(last_at,excluded.last_at)`);
@@ -176,6 +183,11 @@ export class PlayStatistics {
     const tie = view === "charts" ? "title,c.id" : byName ? "name" : "name,player";
     const items = this.db.prepare(sql + " ORDER BY " + order + " DESC," + tie + " LIMIT ? OFFSET ?")
       .all(after, query, limit, offset);
-    return { view, days, since: this.since, totals: { ...totals }, total, offset, limit, items };
+    const routes = { mirror: 0, cloudflare: 0, oss: totals.oss };
+    for (const row of this.db.prepare("SELECT route, sum(downloads) AS n FROM stat_routes WHERE day>=? GROUP BY route").all(after)) {
+      if (row.route === "mirror" || row.route === "cloudflare") routes[row.route] = row.n;
+    }
+    routes.gateway = totals.downloads - routes.mirror - routes.cloudflare - routes.oss;
+    return { view, days, since: this.since, totals: { ...totals }, routes, total, offset, limit, items };
   }
 }

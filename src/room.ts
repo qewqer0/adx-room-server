@@ -36,7 +36,12 @@ interface State {
 interface Attachment {
   key: string; minute: number; count: number; lastScoreAt: number; seen: number;
   round: number; sequence: number; score?: Score;
+  compact?: boolean; fullRound?: number; fullAt?: number;
 }
+
+// This order is part of the scoreDelta=1 protocol. Every update includes a complete player's score.
+const scoreFields = ["achievement", "dxScore", "maxDxScore", "combo", "maxCombo", "critical", "perfect",
+  "great", "good", "miss", "fast", "late", "progressMs", "fc", "ap"] as const;
 
 const MINUTE = 60_000;
 const GRACE = 45_000;
@@ -383,6 +388,7 @@ export class GameRoom {
       }
       id = Number(decoded.id);
       const action = decoded.action;
+      wire.compact = decoded.scoreDelta === 1;
       wire.seen = now;
       ws.serializeAttachment(wire);
       const data = object(decoded.body ?? {});
@@ -395,8 +401,11 @@ export class GameRoom {
       wire.sequence = member.sequence;
       wire.score = member.gameScore;
       ws.serializeAttachment(wire);
-      ws.send(JSON.stringify({ id, room: this.snapshot(room, wire.key) }));
-      if (changed) this.broadcast(room, ws);
+      const update = action === "score" && data.status === "playing" && !member.finished && !member.abandoned &&
+        member.gameScore && room.phase === "playing" ? member : undefined;
+      const heartbeat = !changed && (action === "state" || action === "ping");
+      this.sendSnapshot(ws, wire, room, id, update ?? (heartbeat ? null : undefined));
+      if (changed) this.broadcast(room, ws, update);
     } catch (error) {
       const failure = error instanceof HttpError ? error : new HttpError(error instanceof SyntaxError ? 400 : 503,
         error instanceof SyntaxError ? "Invalid JSON." : "Room service temporarily unavailable.");
@@ -783,12 +792,36 @@ export class GameRoom {
     };
   }
 
-  private broadcast(room: State, except?: WebSocket) {
+  // Delta frames are confined to an ordered socket after a full playing snapshot. A new socket,
+  // round change, any non-score transition and periodic refresh all send a complete baseline.
+  private sendSnapshot(ws: WebSocket, wire: Attachment, room: State, id?: number, update?: Player | null) {
+    const now = Date.now();
+    if (wire.compact && update !== undefined && room.phase === "playing" &&
+        wire.fullRound === room.round && wire.fullAt && now - wire.fullAt < 30_000) {
+      this.serial = Math.max(this.serial + 1, now * 1000);
+      const delta: (number | boolean | string)[] = [room.round, this.serial, now];
+      if (update?.gameScore) {
+        delta.push(update.id);
+        for (const field of scoreFields) delta.push(update.gameScore[field] ?? (field === "fc" || field === "ap" ? false : 0));
+      }
+      ws.send(JSON.stringify({ id, delta }));
+      return;
+    }
+    const snapshot = this.snapshot(room, wire.key);
+    ws.send(JSON.stringify({ id, room: snapshot }));
+    if (wire.compact || wire.fullAt) {
+      wire.fullRound = wire.compact && snapshot.phase === "playing" ? room.round : undefined;
+      wire.fullAt = wire.fullRound === undefined ? undefined : now;
+      ws.serializeAttachment(wire);
+    }
+  }
+
+  private broadcast(room: State, except?: WebSocket, update?: Player) {
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === except || ws.readyState !== 1) continue;
       const wire = ws.deserializeAttachment() as Attachment;
       if (!room.players[wire.key] || room.players[wire.key].departed) continue;
-      try { ws.send(JSON.stringify({ room: this.snapshot(room, wire.key) })); } catch { /* transport closes separately */ }
+      try { this.sendSnapshot(ws, wire, room, undefined, update); } catch { /* transport closes separately */ }
     }
   }
 

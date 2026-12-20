@@ -1,5 +1,25 @@
 # 云联机协议 v1
 
+## 节省联机流量
+
+客户端在 WebSocket 请求的顶层发送 `scoreDelta: 1` 即可启用。先接收一次完整的 `room`。游玩阶段，服务器可在回复或推送中用 `delta` 代替 `room`，保留原请求的 `id`。前三个值按顺序为 `round, snapshot, serverNow`，只有这三项时为心跳。单人成绩更新再依次带上以下字段。
+
+```text
+playerId, achievement, dxScore, maxDxScore, combo, maxCombo, critical, perfect,
+great, good, miss, fast, late, progressMs, fc, ap
+```
+
+按同一个连接上的接收顺序，在上次状态的副本中只替换该玩家的 gameScore，以及 snapshot 和 serverNow。每次携带该玩家完整的当前成绩。重连时清空副本，缺少原状态、局号不符或玩家不存在时断开并重新同步。换曲、结算、成员变化、恢复连接和定期刷新使用完整状态。未选择此协议的客户端保持原样。
+
+## 在线谱库下载
+
+1. 使用有下载权限的会话获取 `GET /api/library/charts/{id}/transfer?source=server&route=auto`。返回 `mode=routes` 时，按顺序尝试配置的镜像和 Cloudflare。两者共享同一份 ZIP 的 `bytes`、`sha256` 和 `receipt`。镜像与 Cloudflare 只接收各自的短期票据。
+2. 仅向预先信任的 HTTPS 站点的 `/api/library/archive` 发送 POST。正文为该线路的 `grant` 纯文本。禁止携带账号、会话、Cookie 或跟随重定向。校验完整长度和 SHA-256，失败时丢弃文件。不要记录票据或临时链接。
+3. 两条线路均不可用时，不带 `route` 再请求一次 transfer。若返回 `mode=oss`，用其短期签名地址下载。OSS 没有缓存或下载失败时，再使用原有带认证的 `/download`。旧服务首次返回 oss 或 proxy 时直接走相应流程。账号接口拒绝或玩家主动取消时应立即停止。
+4. 直连文件校验成功后只回执一次。带账号认证向 `POST /api/library/charts/download-receipt/{receipt}?route=mirror` 或 `?route=cloudflare` 发送空对象，OSS 沿用无线路参数的回执。回执失败也无需重下。后台的 routes 分镜像、Cloudflare、OSS、原站四类，计入同一份下载总数。房间文件仍按房间独立授权与计数。
+
+## 基础接口
+
 HTTPS 响应和 WebSocket 使用 JSON。跨网域名使用公网受信 TLS。无权访问时返回 `401` 或 `403`，冲突为 `409`，额度或速率达到限制为 `429`。错误响应含 `error`。没有跨站重定向。
 
 | 方法 | 路径 | 用途 |

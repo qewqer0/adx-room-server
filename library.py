@@ -539,13 +539,14 @@ class Catalog:
     def chart_stats(self, chart_id):
         """Small, storage-internal labels. Do not reopen a ZIP just to count a download."""
         with self.connect() as db:
-            row = db.execute("""SELECT c.metadata,f.chart_sha,f.music_sha FROM charts c
+            row = db.execute("""SELECT c.metadata,f.chart_sha,f.music_sha,f.raw FROM charts c
                 LEFT JOIN fingerprints f ON f.id=c.id WHERE c.id=?""", (chart_id,)).fetchone()
         if not row:
             return None
         metadata = json.loads(row[0])
         identity = row[1] + ":" + row[2] if row[1] and row[2] else None
-        return {"identity": identity, "title": (metadata.get("title") or "")[:80], "artist": (metadata.get("artist") or "")[:80]}
+        return {"identity": identity, "title": (metadata.get("title") or "")[:80],
+                "artist": (metadata.get("artist") or "")[:80], "archiveSha256": row[3]}
 
     def list_charts(self, params):
         def arg(name, default=""):
@@ -564,9 +565,19 @@ class Catalog:
         offset = max(0, int(arg("offset", "0")))
         limit = min(200, max(1, int(arg("limit", "50"))))
         with self.connect() as db:
-            rows = db.execute("SELECT id,path,member,size,metadata FROM charts").fetchall()
+            if arg("unified") == "1":
+                rows = db.execute("""SELECT c.id,c.path,c.member,c.size,c.metadata,f.chart_sha,f.music_sha
+                    FROM charts c LEFT JOIN fingerprints f ON c.id=f.id ORDER BY c.uploaded,c.id""").fetchall()
+            else:
+                rows = db.execute("SELECT id,path,member,size,metadata FROM charts").fetchall()
         items = []
+        seen = set()
         for row in rows:
+            if len(row) == 7 and row[5] and row[6]:
+                pair = row[5], row[6]
+                if pair in seen:
+                    continue
+                seen.add(pair)
             item = indexed_item(row)
             if q and q not in f"{item['title']} {item['artist']} {item['filename']}".casefold():
                 continue
@@ -713,6 +724,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if url.path == "/catalog-revision":
                 return self.json({"sha256": self.server.catalog.catalog_revision()})
+            if url.path == "/uploaded-archives":
+                # Only completed, validated uploads. The initial read-only catalog is seeded separately.
+                with self.server.catalog.connect() as db:
+                    rows = db.execute("""SELECT c.id,c.size FROM charts c JOIN fingerprints f ON c.id=f.id
+                        WHERE c.uploaded=1 AND c.id=f.raw AND c.member IS NULL ORDER BY c.id""").fetchall()
+                return self.json({"items": [{"id": row[0], "bytes": row[1]} for row in rows]})
             if url.path == "/charts":
                 return self.json(self.server.catalog.list_charts(parse_qs(url.query)))
             if url.path == "/duplicates":

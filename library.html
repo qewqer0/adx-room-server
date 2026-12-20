@@ -79,10 +79,18 @@
   let queryVersion = 0;
   let covers;
   let coverRequests;
+  const config = /*config*/ null /*end-config*/;
+  if (config?.unified) {
+    names.pc = names.server = '在线谱库';
+    filters.elements.namedItem('source').parentElement.remove();
+  }
 
   async function request(path, options = {}) {
-    const response = await fetch(path, options);
-    if (!response.ok) throw new Error((await response.json()).error || `请求失败 (${response.status})`);
+    const response = await fetch(path, { redirect: 'error', ...options });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw Object.assign(new Error(body.error || `请求失败 (${response.status})`), { status: response.status });
+    }
     return response;
   }
 
@@ -157,44 +165,108 @@
     }
   }
 
+  async function archiveBlob(response, size, digest, controller) {
+    if (!response.ok || !response.body || !Number.isSafeInteger(size) || size < 1 || size > 25165824) {
+      await response.body?.cancel();
+      throw new Error('下载响应无效');
+    }
+    let length = 0;
+    const reader = response.body.getReader();
+    const parts = [];
+    let timeout;
+    try {
+      for (;;) {
+        timeout = setTimeout(() => controller.abort(), 15000);
+        const { done, value } = await reader.read();
+        clearTimeout(timeout);
+        if (done) break;
+        length += value.byteLength;
+        if (length > size) throw new Error('谱包大小异常');
+        parts.push(value);
+      }
+    } finally {
+      clearTimeout(timeout);
+      await reader.cancel().catch(() => {});
+    }
+    if (length !== size) throw new Error('谱包不完整');
+    const data = new Blob(parts, { type: 'application/zip' });
+    const magic = new Uint8Array(await data.slice(0, 4).arrayBuffer());
+    if (magic.join() !== '80,75,3,4' || (digest && await sha256(await data.arrayBuffer()) !== digest)) {
+      throw new Error('谱包校验失败，请刷新后重试');
+    }
+    return data;
+  }
+
+  async function requestTicket(path) {
+    try {
+      return await (await call(path, { signal: AbortSignal.timeout(16000) })).json();
+    } catch (error) {
+      if ([401, 403, 429].includes(error.status)) throw error;
+      return null;
+    }
+  }
+
+  async function fetchChart(item) {
+    const path = '/' + item.id + '/transfer?source=' + item.source;
+    let ticket = await requestTicket(path + '&route=auto');
+    let digest = ticket?.sha256;
+    const origins = { mirror: config?.mirrorOrigin, cloudflare: config?.deliveryOrigin, oss: config?.ossOrigin };
+    const titles = { mirror: '镜像', cloudflare: 'Cloudflare', oss: 'OSS' };
+    const attempts = ticket?.mode === 'routes' ? ['mirror', 'cloudflare', 'oss'] : ['oss'];
+    for (const mode of attempts) {
+      if (mode === 'oss' && (!ticket || ticket.mode === 'routes')) ticket = await requestTicket(path);
+      if (!ticket || ticket.bytes !== item.bytes || !origins[mode]) continue;
+      const signed = mode !== 'oss';
+      const route = signed ? ticket.routes?.find(entry => entry.mode === mode) : ticket;
+      if (route?.mode !== mode) continue;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      try {
+        const target = new URL(route.url);
+        if (target.protocol !== 'https:' || target.origin !== origins[mode] || target.username || target.password || target.hash) continue;
+        if (signed && (target.pathname !== '/api/library/archive' || target.search ||
+            !/^[a-f0-9]{64}$/.test(digest) || typeof route.grant !== 'string' || route.grant.length > 320)) continue;
+        status.textContent = '正在下载 ' + item.title + '（' + titles[mode] + '）';
+        const response = await fetch(target, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+          signal: controller.signal, ...(signed ? { method: 'POST', body: route.grant } : {}) });
+        clearTimeout(timeout);
+        const data = await archiveBlob(response, item.bytes, digest || ticket.sha256, controller);
+        if (/^[a-f0-9-]{36}$/.test(ticket.receipt)) {
+          const receipt = '/download-receipt/' + ticket.receipt + (signed ? '?route=' + mode : '');
+          void call(receipt, { method: 'POST', keepalive: true }).catch(() => {});
+        }
+        return data;
+      } catch {
+        // An unavailable mirror or corrupted ZIP must never be installed.
+      } finally {
+        clearTimeout(timeout);
+        controller.abort();
+      }
+    }
+    status.textContent = '正在从服务器下载 ' + item.title;
+    const controller = new AbortController();
+    const response = await call('/' + item.id + '/download?source=' + item.source, { signal: controller.signal });
+    return archiveBlob(response, item.bytes, digest, controller);
+  }
+
   async function download(item, button) {
     button.disabled = true;
-    status.textContent = `正在下载 ${item.title}…`;
+    status.textContent = '正在获取 ' + item.title + '…';
     try {
-      let blob;
-      let viaOss = false;
-      try {
-        const ticket = await (await call(`/${item.id}/transfer?source=${item.source}`)).json();
-        if (ticket.mode === 'oss') {
-          const response = await fetch(ticket.url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-            signal: AbortSignal.timeout(120000) });
-          if (response.ok) {
-            const data = await response.blob();
-            if (data.size === ticket.bytes) {
-              blob = data;
-              viaOss = true;
-              if (ticket.receipt) void call(`/download-receipt/${ticket.receipt}`, { method: 'POST', keepalive: true }).catch(() => {});
-            }
-          }
-        }
-      } catch {
-        // The binary download endpoint can still serve this package.
-      }
-      blob ??= await (await call(`/${item.id}/download?source=${item.source}`)).blob();
+      const blob = await fetchChart(item);
       const fileUrl = URL.createObjectURL(blob);
       const link = element('a', '');
       link.href = fileUrl;
       link.download = item.filename;
       link.click();
       setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
-      status.textContent = `已下载 ${item.title}${viaOss ? '（上海 OSS）' : ''}`;
+      status.textContent = '已下载 ' + item.title;
     } catch (error) {
       status.textContent = error.message;
     } finally {
       button.disabled = false;
     }
   }
-
   async function query() {
     const version = ++queryVersion;
     status.textContent = '正在查询…';

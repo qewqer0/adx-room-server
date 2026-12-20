@@ -71,6 +71,24 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.catalog.list_charts({})["total"], 1)
         self.assertEqual((self.catalog.uploads / (expected + ".zip")).read_bytes(), body)
 
+    def test_pair_before_pagination(self):
+        body = fixture()
+        original = self.catalog.upload(io.BytesIO(body), len(body))
+        self.assertEqual(self.catalog.chart_stats(original["id"])["archiveSha256"], hashlib.sha256(body).hexdigest())
+        with self.catalog.connect() as db:
+            for idx in (1, 2, 3):
+                alt = str(idx) * 64
+                db.execute("INSERT INTO charts SELECT ?,path,member,size,metadata,0 FROM charts WHERE id=?",
+                           (alt, original["id"]))
+                db.execute("""INSERT INTO fingerprints SELECT ?,?,bare,with_cover,chart_sha,music_sha,version
+                    FROM fingerprints WHERE id=?""", (alt, alt, original["id"]))
+            db.execute("UPDATE fingerprints SET music_sha=? WHERE id=?", ("4" * 64, "2" * 64))
+            db.execute("UPDATE fingerprints SET chart_sha=? WHERE id=?", ("5" * 64, "3" * 64))
+        self.assertEqual(self.catalog.list_charts({})["total"], 4)
+        pages = [self.catalog.list_charts({"unified": ["1"], "limit": ["1"], "offset": [str(i)]}) for i in range(3)]
+        self.assertEqual([p["total"] for p in pages], [3, 3, 3])
+        self.assertEqual([p["items"][0]["id"] for p in pages], [str(i) * 64 for i in (1, 2, 3)])
+
     def test_oss_import_rejects_mismatched_archive_before_publishing(self):
         body = fixture()
         with self.assertRaisesRegex(ValueError, "SHA-256"):

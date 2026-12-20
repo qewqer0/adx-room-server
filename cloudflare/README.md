@@ -1,5 +1,13 @@
 # 用 Cloudflare 开联机房间
 
+## 可选的独立谱库存储
+
+先把要保留的谱包导入主谱库并核对音乐、谱面两份摘要。再开启主服的 `ADX_UNIFIED_LIBRARY=1` 和 Worker 的 `PREFER_SERVER_LIBRARY=1`。这样新上传会写入主服，电脑离线也可以查歌。原先只在外部谱库里的文件要先迁过去，开关本身不搬文件。
+
+如果要从 Cloudflare 分发，给 Worker 单独绑定私有的 `LIBRARY_ZIPS` 桶。请勿复用带过期清理规则的房间桶。把每个原始单曲 ZIP 存为 `library/v1/{ZIP 的 SHA-256 小写十六进制}.zip`。主服的 `ADX_LIBRARY_DELIVERY_ORIGIN` 填该 Worker 或其 Pages 入口的 HTTPS 源。单独生成 32 随机字节，转为 64 个小写十六进制字符，分别设置到主服的 `ADX_LIBRARY_DELIVERY_KEY` 与 Worker 的 `LIBRARY_DELIVERY_KEY` 私密配置。不要写进代码、客户端或仓库。
+
+主服会在后台将通过校验的新增上传依次复制到私有桶，失败时重试。若只计划手动同步，设 `ADX_LIBRARY_REPLICATE_UPLOADS=0`。首次导入的静态文件需要单独复制。额外镜像是可选项，需独立的 Ed25519 验签服务和受信任的 HTTPS 证书。无需镜像时保持镜像地址和签名密钥为空。按需检查私有桶的存储和请求用量，定期核实过期策略与费用。
+
 适合先和三五个朋友试用。电脑可以关机，双方用同一个 HTTPS 地址就能建房、传谱、打歌和结算。跨境网络下首传、收谱或进房可能慢一些。先用小谱测试，长期多人玩可改用云服务器。
 
 ## 先分清房间和谱库

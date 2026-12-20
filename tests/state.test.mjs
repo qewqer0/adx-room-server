@@ -86,6 +86,13 @@ test("statistics merge matching charts, deduplicate receipts and distinguish nic
   assert.equal(read("view=players&days=1").items[0].rounds, 2);
   assert.equal(read("view=players&sort=downloads"), null);
   assert.equal(read("q=other").total, 0);
+  for (const transport of ["mirror", "cloudflare"]) {
+    const direct = { ...sender, receipt: randomUUID(), transport };
+    assert.ok(stats.record(direct, "library"));
+    assert.ok(stats.record(direct, "library"));
+  }
+  assert.equal(read("").totals.downloads, 4);
+  assert.deepEqual(read("").routes, { mirror: 1, cloudflare: 1, oss: 1, gateway: 1 });
 });
 
 function emulateStorage(initial) {
@@ -136,6 +143,57 @@ test("new room instance restores latest hibernating socket score without per-upd
     id: 2, action: "score", body: { round: 3, sequence: 16, status: "playing", gameScore: { combo: 1 } }
   }));
   assert.equal(result.room.players[0].gameScore.combo, 19);
+});
+
+test("score deltas use per-socket baselines, preserve legacy results and reset on round transitions", async () => {
+  const now = Date.now();
+  const p = { ready: true, loaded: true, expiry: now + 90000, seen: now, sequence: 0, roomControls: true,
+    returned: false, departed: false, abandoned: false, finished: false, leadIn: 0 };
+  const players = Object.fromEntries(["alpha", "beta", "legacy"].map(key => [key, { ...p, id: randomUUID(), name: key }]));
+  const fixture = emulateStorage({ code: "1742", password: "", salt: "", host: Object.keys(players)[0], phase: "playing",
+    round: 4, startAt: now - 1000, deadline: now + 60000, players, chart: null, charts: [], slot: "",
+    history: Array.from({ length: 3 }, (_, i) => ({ round: i + 1, players: Object.values(players) })) });
+  const sockets = Object.keys(players).map(key => {
+    let wire = { key, seen: now, minute: now, count: 0, lastScoreAt: 0, round: 4, sequence: 0 };
+    return { readyState: 1, got: [], deserializeAttachment: () => structuredClone(wire),
+      serializeAttachment(value) { wire = structuredClone(value); }, send(value) { this.got.push(JSON.parse(value)); } };
+  });
+  fixture.sockets.push(...sockets);
+  const instance = new GameRoom(fixture.ctx, { DIRECTORY: {
+    idFromName: name => name, get: () => ({ fetch: async () => Response.json({}) })
+  } });
+  for (const [i, socket] of sockets.entries()) {
+    await instance.webSocketMessage(socket, JSON.stringify({ id: 1, action: "ping", scoreDelta: i < 2 ? 1 : undefined }));
+    assert.equal(socket.got.pop().room.history.length, 3);
+  }
+  const gameScore = { achievement: 80.1234, dxScore: 321, maxDxScore: 440, combo: 41, maxCombo: 43, critical: 12,
+    perfect: 23, great: 4, good: 1, miss: 2, fast: 6, late: 4, progressMs: 700, fc: false, ap: false };
+  const send = (index, status, id = 2) => instance.webSocketMessage(sockets[index], JSON.stringify({
+    id, action: "score", scoreDelta: index === 2 ? undefined : 1, body: { round: 4, sequence: id, status, gameScore }
+  }));
+  await send(0, "playing");
+  const [owner, guest, legacy] = sockets.map(socket => socket.got.pop());
+  assert.equal(owner.id, 2);
+  assert.equal(guest.id, undefined);
+  for (const msg of [owner, guest]) {
+    assert.deepEqual(msg.delta.slice(3), [players.alpha.id, ...Object.values(gameScore)]);
+    assert.equal(msg.delta[0], 4);
+    assert.ok(JSON.stringify(msg).length < 220);
+    assert.equal(msg.room, undefined);
+  }
+  assert.equal(legacy.room.history.length, 3);
+  assert.deepEqual(legacy.room.players[0].gameScore, gameScore);
+  await instance.webSocketMessage(sockets[1], JSON.stringify({ id: 3, action: "state", scoreDelta: 1 }));
+  assert.equal(sockets[1].got.pop().delta.length, 3);
+  sockets[0].serializeAttachment({ ...sockets[0].deserializeAttachment(), fullAt: now - 31000 });
+  await send(2, "playing");
+  assert.equal(sockets[0].got.pop().room.history.length, 3);
+  assert.equal(sockets[1].got.pop().delta[3], players.legacy.id);
+  await send(1, "finished", 4);
+  for (const socket of sockets) assert.equal(socket.got.pop().room.players[1].finished, true);
+  await send(0, "abandoned", 5);
+  await send(2, "finished", 6);
+  for (const socket of sockets) assert.equal(socket.got.pop().room.lastResult.round, 4);
 });
 
 test("storage alarm deletes expired packages and abandoned uploads while retaining current objects", async () => {

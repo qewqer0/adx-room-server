@@ -767,7 +767,7 @@ function renderStats(data) {
   const names = view === 'names';
   const order = byId('stats-order').value;
   const blocks = [
-    ['谱库下载',totals.downloads,'含 ' + number(totals.oss) + ' 次 OSS 已确认下载'],
+    ['谱库下载',totals.downloads,'只计传输完成或客户端已确认'],
     ['房间发包',totals.packages,'仅计房间发送的完整谱包'],
     ['游玩人次',totals.plays,'每人每局完赛计 1 次'],
     ['联机局数',totals.rounds,'多人开局且有人完赛']
@@ -778,6 +778,11 @@ function renderStats(data) {
     return block;
   }));
   byId('stats-since').textContent = '从 ' + zone.format(since) + ' 开始记录，按北京时间汇总。房间发包与谱库下载分开计算。';
+  if (data.routes) {
+    const { mirror, cloudflare, oss, gateway } = data.routes;
+    byId('stats-since').textContent += ' 下载线路合计　镜像 ' + number(mirror) + '　Cloudflare ' + number(cloudflare) +
+      '　OSS ' + number(oss) + '　服务器 ' + number(gateway);
+  }
   const header = charts ? ['#','谱面','谱库下载','房间发包','游玩人次','联机局数']
     : ['#','玩家昵称',names ? '进房次数' : '服务器','联机局数','最近完赛'];
   const fields = charts ? ['','','downloads','packages','plays','rounds'] : ['','','','rounds','lastAt'];

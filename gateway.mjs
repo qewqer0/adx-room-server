@@ -1,4 +1,5 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, randomUUID, sign, timingSafeEqual } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { createReadStream, readFileSync, realpathSync } from "node:fs";
 import { open as openRoomUi } from "node:fs/promises";
@@ -29,6 +30,23 @@ const apkDir = process.env.ADX_APK_DIR ?? join(process.env.ADX_STATE ?? ".local"
 const supportedCoverTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const isDigest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const storageSecret = process.env.ADX_STORAGE_SECRET ?? "";
+const unified = process.env.ADX_UNIFIED_LIBRARY === "1";
+function archiveOrigin(input) {
+  if (!input) return "";
+  const url = new URL(input);
+  if (url.protocol !== "https:" || url.port || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Invalid archive origin");
+  }
+  return url.origin;
+}
+const deliveryKey = process.env.ADX_LIBRARY_DELIVERY_KEY;
+const deliveryOrigin = archiveOrigin(process.env.ADX_LIBRARY_DELIVERY_ORIGIN);
+const mirrorOrigin = archiveOrigin(process.env.ADX_LIBRARY_MIRROR_ORIGIN);
+const mirrorSigning = mirrorOrigin && createPrivateKey({ format: "der", type: "pkcs8",
+  key: Buffer.from(process.env.ADX_LIBRARY_MIRROR_SIGNING ?? "", "base64") });
+if (mirrorSigning && (mirrorSigning.asymmetricKeyType !== "ed25519" || deliveryOrigin === mirrorOrigin)) {
+  throw new Error("Invalid archive mirror configuration");
+}
 const adminToken = process.env.ADX_ACCOUNT_ADMIN_TOKEN ?? "";
 const providers = { pc: Number(process.env.ADX_PC_LIBRARY_PORT ?? 0),
   server: Number(process.env.ADX_SERVER_LIBRARY_PORT ?? 18767) };
@@ -61,6 +79,10 @@ function readTls({ cert, key }) {
   return { cert: readFileSync(cert), key: readFileSync(key), minVersion: "TLSv1.2" };
 }
 
+if (deliveryOrigin && (!isDigest(deliveryKey) || [adminToken, storageSecret, process.env.ADX_ROOM_STATS_KEY,
+  process.env.ADX_REGISTRATION_FORWARD_KEY, process.env.ADX_ROOM_READ_KEY].includes(deliveryKey))) {
+  throw new Error("A dedicated delivery key is required");
+}
 let activeTlsPaths = tlsPaths();
 const tls = activeTlsPaths ? readTls(activeTlsPaths) : null;
 const secureCookies = Boolean(tls) || new URL(publicOrigin).protocol === "https:";
@@ -83,7 +105,7 @@ function recordStat(event, server) {
 
 function downloaded(details, stats) {
   recordStat({ kind: "download", chart: stats ?? {}, at: Date.now(), source: details.source,
-    chartId: details.chartId, receipt: details.receipt }, "library");
+    chartId: details.chartId, receipt: details.receipt, transport: details.transport }, "library");
 }
 
 const bindings = {
@@ -113,7 +135,8 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
   r2Buckets: { CHARTS: "adx-ecs-room-cache" }, r2Persist: process.env.ADX_STATE || true,
 }));
 const upstream = await runtime.ready;
-const staticPage = readFileSync(new URL("./library.html", import.meta.url));
+const staticPage = readFileSync(new URL("./library.html", import.meta.url), "utf8")
+  .replace("/*config*/ null /*end-config*/", JSON.stringify({ unified, deliveryOrigin, mirrorOrigin, ossOrigin: oss.origin || "" }));
 const adminPage = readFileSync(new URL("./accounts-admin.html", import.meta.url));
 const fingerprintModule = readFileSync(new URL("./browser-fingerprint.mjs", import.meta.url));
 
@@ -353,12 +376,93 @@ async function warmOssCache(source, id) {
   }
 }
 
+function archiveGrant(mode, bytes, digest, nonce, write = false) {
+  const content = ["v1", Date.now() + 180_000, bytes, digest, nonce].join(".");
+  if (mode === "mirror") return content + "." + sign(null,
+    Buffer.from("adx-mirror-get-v1\n" + content), mirrorSigning).toString("hex");
+  const domain = write ? "adx-archive-put-v1\n" : "adx-archive-get-v1\n";
+  return content + "." + createHmac("sha256", deliveryKey).update(domain + content).digest("hex");
+}
+
+async function deliveryPlan(id, nonce) {
+  const { bytes, stats } = await storageJson("server", "/charts/" + id + "/revision");
+  const digest = stats?.archiveSha256;
+  if (!isDigest(digest) || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) return null;
+  const routes = [];
+  for (const [mode, origin] of [["mirror", mirrorOrigin], ["cloudflare", deliveryOrigin]]) {
+    if (origin) routes.push({ mode, url: new URL("/api/library/archive", origin).href,
+      grant: archiveGrant(mode, bytes, digest, nonce) });
+  }
+  const sha256 = digest;
+  return { mode: "routes", bytes, sha256, routes, stats };
+}
+
+async function uploadedArchive(id, bytes) {
+  const local = http.get({ hostname: loopback, port: providers.server, path: "/charts/" + id,
+    headers: { "x-storage-secret": storageSecret }, signal: AbortSignal.timeout(30_000) });
+  const [response] = await once(local, "response");
+  if (response.statusCode !== 200 || Number(response.headers["content-length"]) !== bytes) {
+    response.destroy();
+    throw new Error("Upload unavailable");
+  }
+  return readBounded(response, bytes);
+}
+
+// Replicate only fully validated uploads, never temporary room files or user data. Work serially
+// outside the upload request. A restart, missing network or interrupted copy leaves the job pending.
+function startReplication() {
+  if (!unified || !deliveryOrigin || process.env.ADX_LIBRARY_REPLICATE_UPLOADS === "0") return;
+  const db = new DatabaseSync(join(dirname(accountsPath), "delivery.sqlite3"));
+  db.exec("CREATE TABLE IF NOT EXISTS copies (id TEXT, target TEXT, PRIMARY KEY(id,target)) WITHOUT ROWID");
+  const copied = db.prepare("SELECT 1 FROM copies WHERE id=? AND target=?");
+  const mark = db.prepare("INSERT OR IGNORE INTO copies VALUES (?,?)");
+  const replica = mirrorOrigin && createHash("sha256").update(mirrorOrigin + "\n" + deliveryOrigin).digest("hex");
+  const archive = new URL("/api/library/archive", deliveryOrigin);
+  let backoff = 0;
+  async function copy({ id, bytes }) {
+    if (!isDigest(id) || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) return;
+    if (!copied.get(id, deliveryOrigin)) {
+      const body = await uploadedArchive(id, bytes);
+      if (body.length !== bytes || createHash("sha256").update(body).digest("hex") !== id) throw new Error("Invalid upload");
+      const response = await fetch(archive, { method: "PUT", redirect: "error", body, signal: AbortSignal.timeout(180000),
+        headers: { "Content-Type": "application/zip", "X-Archive-Grant": archiveGrant("cloudflare", bytes, id, randomUUID(), true) } });
+      await response.body?.cancel();
+      if (response.status !== 204) throw new Error("Archive copy failed");
+      mark.run(id, deliveryOrigin);
+    }
+    if (replica && !copied.get(id, replica)) {
+      // Only a short-lived read capability reaches the mirror. It has no access to our signing keys.
+      const grant = archiveGrant("cloudflare", bytes, id, randomUUID());
+      const proof = sign(null, Buffer.from("adx-mirror-copy-v1\n" + grant), mirrorSigning).toString("hex");
+      const response = await fetch(new URL("/api/library/replicate", mirrorOrigin), { method: "POST",
+        redirect: "error", body: grant + "." + proof, signal: AbortSignal.timeout(120000) });
+      await response.body?.cancel();
+      if (response.status !== 204) throw new Error("Mirror copy failed");
+      mark.run(id, replica);
+    }
+  }
+  async function pump() {
+    let failed = false;
+    try {
+      const { items } = await storageJson("server", "/uploaded-archives");
+      for (const item of items) {
+        try { await copy(item); } catch { failed = true; }
+      }
+    } catch { failed = true; }
+    if (failed && !backoff) console.warn("Library copy pending. Will retry.");
+    backoff = failed ? Math.min(900_000, backoff * 2 || 60_000) : 0;
+    setTimeout(pump, backoff || 30_000).unref();
+  }
+  setTimeout(pump, 5000).unref();
+}
+
 async function downloadTransfer(source, id) {
   const fallback = { mode: "proxy", url: `/api/library/charts/${id}/download?source=${source}` };
   if (!oss.origin) return fallback;
   try {
     const { key, bytes, stats } = await cacheEntry(source, id);
-    if (await oss.exists(key, bytes)) return { mode: "oss", url: await oss.getUrl(key), bytes, stats };
+    const sha256 = stats?.archiveSha256;
+    if (await oss.exists(key, bytes)) return { mode: "oss", url: await oss.getUrl(key), bytes, stats, sha256 };
   } catch {
     // The original endpoint remains available for cache misses and OSS failures.
   }
@@ -396,7 +500,7 @@ async function publishReviewedUpload(req, username, id) {
         JSON.stringify(supplied.levels) !== JSON.stringify(expected.levels)) {
       throw new AccountError(400, "ZIP 内的谱面、音乐或曲目信息与审核记录不一致，请重新提交审核。");
     }
-    const source = await providerHealth("pc") ? "pc" : "server";
+    const source = !unified && await providerHealth("pc") ? "pc" : "server";
     const chart = await storageUpload(source, "/charts", bytes);
     return uploads.published(id, source, chart.id);
   } catch (error) {
@@ -467,7 +571,7 @@ async function readBounded(stream, limit) {
 async function roomLibraryPackage(digest, preferred) {
   const knownSource = preferred === "pc" || preferred === "server";
   const signal = AbortSignal.timeout(knownSource ? 90000 : 7500);
-  for (const source of knownSource ? [preferred] : ["server", "pc"]) {
+  for (const source of unified ? ["server"] : knownSource ? [preferred] : ["server", "pc"]) {
     try {
       const response = await fetch(`http://${loopback}:${providerPort(source)}/room-package/${digest}`, {
         headers: { "x-storage-secret": providerSecret(source) }, signal,
@@ -669,7 +773,8 @@ async function library(req, res, url) {
   const downloadZip = confirm || /\/(?:download|transfer|identity)$/.test(url.pathname);
   const allowed = downloadZip ? account.download : req.method === "POST" ? account.upload : account.download || account.upload;
   if (!allowed) return json(res, 403, { error: "此账号没有执行该操作的权限。" });
-  const selected = url.searchParams.get("source") ?? "all";
+  const requested = url.searchParams.get("source") ?? "all";
+  const selected = unified && (requested === "all" || (requested === "pc" && req.method === "POST")) ? "server" : requested;
   if (!["all", "pc", "server"].includes(selected)) return json(res, 400, { error: "Invalid chart source" });
   if (confirm && req.method === "POST") {
     const receipt = downloadReceipts.get(confirm[1]);
@@ -677,6 +782,11 @@ async function library(req, res, url) {
       return json(res, 404, { error: "Download receipt unavailable" });
     }
     if (!receipt.confirmed) {
+      if (receipt.routes) {
+        const route = url.searchParams.get("route");
+        if (!receipt.routes.includes(route)) return json(res, 400, { error: "Invalid receipt route" });
+        receipt.details.transport = route;
+      }
       activity.write("download", "client_confirmed", receipt.details);
       downloaded(receipt.details, receipt.stats);
       receipt.confirmed = true;
@@ -716,13 +826,16 @@ async function library(req, res, url) {
   }
   const transfer = /^\/api\/library\/charts\/([a-f0-9]{64})\/transfer$/.exec(url.pathname);
   if (transfer && req.method === "GET" && selected !== "all") {
-    const ticket = await downloadTransfer(selected, transfer[1]);
-    if (ticket.mode === "oss") {
-      const receipt = randomUUID();
-      const details = { transport: "oss", source: selected, chartId: transfer[1], account: account.username,
+    const receipt = randomUUID();
+    const plan = selected === "server" && url.searchParams.get("route") === "auto" &&
+      (deliveryOrigin || mirrorOrigin) ? await deliveryPlan(transfer[1], receipt) : null;
+    const ticket = plan ?? await downloadTransfer(selected, transfer[1]);
+    if (ticket.mode === "oss" || plan) {
+      const details = { transport: ticket.mode, source: selected, chartId: transfer[1], account: account.username,
         bytes: ticket.bytes, receipt };
       if (downloadReceipts.size >= 4096) downloadReceipts.delete(downloadReceipts.keys().next().value);
-      downloadReceipts.set(receipt, { expires: Date.now() + 600_000, details, stats: ticket.stats });
+      downloadReceipts.set(receipt, { expires: Date.now() + 600_000, details, stats: ticket.stats,
+        routes: plan?.routes.map(r => r.mode) });
       delete ticket.stats;
       activity.write("download", "signed_url_issued", details);
       ticket.receipt = receipt;
@@ -764,6 +877,10 @@ async function library(req, res, url) {
     return json(res, 200, { sha256 });
   }
   if (url.pathname === "/api/library/charts" && req.method === "GET") {
+    if (unified && selected === "pc") return json(res, 200, { sources: [
+      { source: selected, items: [], total: 0, online: true, scanning: false }
+    ] });
+    if (unified) url.searchParams.set("unified", "1");
     const sources = selected === "all" ? ["pc", "server"] : [selected];
     const result = await Promise.all(sources.map(async (source) => {
       const path = "/charts" + url.search;
@@ -894,7 +1011,8 @@ async function route(req, res) {
       return res.end(fingerprintModule);
     }
     if (["/library", "/library/admin"].includes(url.pathname) && req.method === "GET") {
-      const connect = oss.origin && url.pathname === "/library" ? ` ${oss.origin}` : "";
+      const connect = url.pathname === "/library" ? [oss.origin, deliveryOrigin, mirrorOrigin]
+        .filter(Boolean).map(origin => " " + origin).join("") : "";
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
         "content-security-policy": `default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'${connect}; base-uri 'none'; frame-ancestors 'none'`,
         "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
@@ -969,6 +1087,7 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 server.listen(publicPort, host, () => console.log(`ADX gateway listening on ${host}:${server.address().port}`));
+startReplication();
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, async () => {
     server.close();
