@@ -233,6 +233,14 @@ def run(root):
             selection = json.loads(call(path + "/check", body=check, player=player)[2])
             assert selection["song"]["chartHash"] == chart_hash and selection["chartId"].endswith(":5")
             assert call(path + "/package", player=player, package_id=selection["song"]["id"])[2].startswith(b"PK")
+            assert selection["song"]["hasCover"]
+            with closing(sqlite3.connect(state / "statistics.sqlite3")) as tmp_db:
+                for _ in range(60):
+                    if tmp_db.execute("SELECT count(*) FROM stat_artwork").fetchone()[0]:
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError("Room thumbnail was not retained before cache expiry")
             miss = json.dumps({"chartHash": "0" * 64, "difficulty": 5}).encode()
             assert json.loads(call(path + "/check", body=miss, player=player)[2]) == {"exists": False}
         finally:
@@ -570,6 +578,13 @@ def run(root):
         assert report("?view=players")["total"] == 2
         assert report("?view=names")["items"][0]["rounds"] == 2
         assert report("?sort=plays")["items"][0]["packages"] == 1
+        room_row = report("?sort=plays")["items"][0]
+        assert room_row["levels"] == {"5": "13.8"}, room_row
+        assert "identity" not in room_row and "chartRow" not in room_row
+        assert room_row.get("thumbnail", "").startswith("statistics/charts/"), room_row
+        thumb = "/api/admin/" + room_row["thumbnail"]
+        rejected(401, thumb, authorized=False)
+        assert call(thumb, authorization=admin_token)[2][8:12] == b"WEBP"
         print("Private statistics, separate library and room counts, cross-server round receipts: OK")
         publish = "/api/admin/library/charts"
         duplicate = "/api/admin/library/duplicates"
@@ -593,6 +608,86 @@ def run(root):
         assert status == 200 and json.loads(data)["reused"] and json.loads(data)["id"] == added["id"]
         assert (state / "server" / "uploads" / (added["id"] + ".zip")).read_bytes() == chart
         print("Administrator publication, ZIP validation, content preflight and repacked duplicate: OK")
+        manage = publish + "/" + added["id"]
+        player_chart = catalog + "/" + added["id"]
+        cover = "/thumbnail?source=server"
+        transfer = "/transfer?source=server"
+        direct = "/download?source=server"
+        rejected(401, publish, authorized=False)
+        rejected(401, publish, authorization=token)
+        rejected(400, publish + "?view=all", authorization=admin_token)
+        rejected(400, publish + "?limit=9999", authorization=admin_token)
+        current_list = admin_json(publish + "?q=Admin%20publish&limit=10")
+        assert current_list["total"] == 1 and current_list["counts"]["trash"] == 0
+        item, = current_list["items"]
+        assert item["id"] == added["id"] and item["uploaded"] and item["removedAt"] is None
+        assert "path" not in item and "member" not in item
+        rev = catalog_revision()
+        assert call(player_chart + cover)[0] == 200
+        assert call(player_chart + "/identity?source=server")[0] == 200
+        plan = json.loads(call(player_chart + transfer + "&route=auto&plan=2")[2])
+        def guest(path, method="GET", age=0):
+            now = str(int(time.time()*1000) - age)
+            visitor = secrets.token_hex(12)
+            signed = "\n".join(("adx-r2-read-v1", now, visitor, method, path))
+            sig = hmac.new(delivery_key.encode(), signed.encode(), hashlib.sha256).hexdigest()
+            return {"authorized": False, "registration": {"X-ADX-R2-Read": ";".join(("v1", now, visitor, sig))}}
+
+        request_plan = player_chart + transfer + "&route=auto&plan=2"
+        public = json.loads(call(request_plan, **guest(request_plan))[2])
+        assert [r["mode"] for r in public["routes"]] == ["cloudflare"] and public["mode"] == "ordered"
+        assert public["routes"][0]["url"] == edge + "/api/library/archive"
+        assert json.loads(call(catalog, **guest(catalog))[2]) == json.loads(call(catalog)[2])
+        for endpoint in (revision_path, player_chart + cover, player_chart + "/identity?source=server"):
+            assert call(endpoint, **guest(endpoint))[0] == 200
+        no_oss = player_chart + transfer + "&route=oss&receipt=" + public["receipt"]
+        rejected(403, no_oss, **guest(no_oss))
+        rejected(403, player_chart + direct, **guest(player_chart + direct))
+        rejected(403, request_plan, **guest(request_plan, age=90000))
+        rejected(403, request_plan, **guest(request_plan+"x"))
+        rejected(403, catalog, body=chart, **guest(catalog, "POST"))
+        rejected(401, publish, **guest(publish))
+        rejected(401, request_plan, authorized=False)
+        guest_report = catalog + "/download-receipt/" + public["receipt"] + "?route=cloudflare&result=ok&ms=123"
+        rejected(404, guest_report, body={})
+        assert call(guest_report, body={}, **guest(guest_report, "POST"))[0] == 200
+        stats_row, = admin_json(stats + "?q=Admin%20publish")["items"]
+        assert stats_row["levels"] == item["levels"] and stats_row["thumbnail"] == manage[len("/api/admin/"):] + "/thumbnail"
+        print("Cloudflare proof for public R2 only, scoped reports, unchanged main authorization: OK")
+        del_request = {"action": "trash", "revision": item["revision"]}
+        admin_write = {"method": "PATCH", "authorization": admin_token}
+        rejected(401, manage, method="PATCH", body=del_request, authorization=token)
+        rejected(401, manage + "/thumbnail", authorization=token)
+        rejected(400, manage, body={"action": "purge", "revision": item["revision"]}, **admin_write)
+        rejected(400, manage, body={"action": "trash"}, **admin_write)
+        rejected(404, manage, method="DELETE", authorization=admin_token)
+        assert catalog_revision() == rev
+        assert json.loads(call(manage, del_request, **admin_write)[2])["removedAt"] > 0
+        rejected(409, manage, body=del_request, **admin_write)
+        assert catalog_revision() != rev and admin_json(check) == {"inTrash": True, "chart": None}
+        assert admin_json(publish + "?q=Admin%20publish")["total"] == 0
+        rejected(404, request_plan, **guest(request_plan))
+        rejected(404, player_chart + cover, **guest(player_chart + cover))
+        assert not json.loads(call(catalog + "?q=Admin%20publish&view=trash")[2])["sources"][0]["items"]
+        rejected(409, publish, body=repack(chart), **options)
+        for suffix in [direct, cover, "/identity?source=server", transfer, transfer + "&route=auto",
+                       transfer + "&route=auto&plan=2", direct + "&receipt=" + plan["receipt"],
+                       transfer + "&route=oss&receipt=" + plan["receipt"]]:
+            rejected(404, player_chart + suffix)
+        rejected(404, catalog + "/download-receipt/" + plan["receipt"] + "?route=mirror&result=ok&ms=42", body={})
+        assert call(manage + "/thumbnail", authorization=admin_token)[0] == 200
+        assert admin_json(stats + "?q=Admin%20publish")["items"] == [stats_row]
+        rejected(404, player_chart + cover)
+        entry, = admin_json(publish + "?view=trash")["items"]
+        assert entry["removedAt"] and entry["id"] == added["id"]
+        assert (state / "server" / "uploads" / (added["id"] + ".zip")).read_bytes() == chart
+        reverted = {"action": "restore", "revision": entry["revision"]}
+        assert json.loads(call(manage, reverted, **admin_write)[2])["removedAt"] is None
+        assert catalog_revision() == rev and call(player_chart + direct)[2] == chart
+        assert call(request_plan, **guest(request_plan))[0] == 200
+        rejected(409, manage, body=del_request, **admin_write)
+        assert call(player_chart + cover)[0] == 200
+        print("Administrator trash, authorization, receipt and preview eviction, exact restoration: OK")
     finally:
         for process in reversed(processes):
             stop(process)

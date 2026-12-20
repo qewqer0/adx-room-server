@@ -64,7 +64,8 @@ export function librarySession(send, library, roomKey, parentSignal, run = fetch
           headers.set(name, value);
         }
       }
-      if (method === "POST") headers.set("Content-Length", String(data.length));
+      // A buffered body has a known length. Let fetch set Content-Length once on the wire.
+      // Some runtimes reject an explicit header when they also derive it from this Buffer.
       const brief = roomMatch(path) && !headers.has("X-ADX-Library-Pick");
       const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(brief ? 8400 : 100000)]);
       const upstream = await run(target, { method, headers, signal, redirect: "manual",

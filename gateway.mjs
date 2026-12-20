@@ -102,7 +102,11 @@ const delivery = new DownloadControl(accounts.db, { mirror: Boolean(mirrorOrigin
   oss: Boolean(oss.origin) });
 
 function recordStat(event, server) {
-  try { return statistics.record(event, server); }
+  try {
+    const ok = statistics.record(event, server);
+    if (ok && server !== "library" && event.chart?.coverUntil > Date.now()) queueArtwork(event.chart.identity);
+    return ok;
+  }
   catch (error) { activity.warn(error); return false; }
 }
 
@@ -110,7 +114,7 @@ function downloaded(details, stats) {
   recordStat({ kind: "download", chart: stats ?? {}, at: Date.now(), source: details.source,
     chartId: details.chartId, receipt: details.receipt, transport: details.transport,
     bytes: details.bytes, ms: details.ms, recovered: details.recovered }, "library");
-  delivery.outcome(details.transport, details.account, "ok");
+  if (!details.r2Only) delivery.outcome(details.transport, details.account, "ok");
 }
 
 const bindings = {
@@ -146,12 +150,14 @@ const adminPage = readFileSync(new URL("./accounts-admin.html", import.meta.url)
 const fingerprintModule = readFileSync(new URL("./browser-fingerprint.mjs", import.meta.url));
 
 const sensitive = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "x-adx-registration", "x-adx-room-stats",
+  "x-adx-room-cover", "x-adx-r2-read",
   "trailer", "transfer-encoding", "upgrade", "host", "forwarded", "x-forwarded-for", "cf-connecting-ip",
   "authorization", "cookie", "x-storage-secret", "x-adx-room-read", "x-adx-client-ip", "proxy-connection", "expect"]);
 const usage = new Map();
 const authUsage = new Map();
 const coverCache = new Map();
 const pendingCovers = new Map();
+const visibilityVersions = new Map();
 let nextDownload = 0;
 let activeDownloads = 0;
 let activeRoomUploads = 0;
@@ -183,10 +189,14 @@ function json(res, status, value, headers = {}) {
 function admit(req) {
   const address = clientAddress(req);
   const now = Date.now();
-  const bucket = usage.get(address);
-  if (bucket && now < bucket.until) return ++bucket.count <= 240;
+  // A folder publish needs a preflight and an upload per song. Keep authenticated
+  // admin batches and preview grids separate from the public per-address limit.
+  const admin = req.url?.startsWith("/api/admin/") && validAdmin(req);
+  const key = req.r2Visitor ? "r2:" + req.r2Visitor : admin ? "admin:" + address : address;
+  const bucket = usage.get(key);
+  if (bucket && now < bucket.until) return ++bucket.count <= (admin ? 1200 : 240);
   if (usage.size >= 8192 && !bucket) return false;
-  usage.set(address, { count: 1, until: now + 60_000 });
+  usage.set(key, { count: 1, until: now + 60_000 });
   return true;
 }
 
@@ -196,9 +206,13 @@ setInterval(() => {
   for (const [id, receipt] of downloadReceipts) if (receipt.expires <= Date.now()) downloadReceipts.delete(id);
 }, 60_000).unref();
 
-function requireAdmin(req) {
+function validAdmin(req) {
   const token = bearer(req.headers);
-  if (!token || !isDigest(adminToken) || !timingSafeEqual(Buffer.from(token, "hex"), Buffer.from(adminToken, "hex"))) {
+  return isDigest(token) && isDigest(adminToken) && timingSafeEqual(Buffer.from(token, "hex"), Buffer.from(adminToken, "hex"));
+}
+
+function requireAdmin(req) {
+  if (!validAdmin(req)) {
     throw new AccountError(401, "需要管理员令牌。");
   }
 }
@@ -292,12 +306,42 @@ async function accountRoutes(req, res, path) {
 async function adminRoutes(req, res, url) {
   requireAdmin(req);
   const path = url.pathname;
+  if (path === "/api/admin/library/charts" && req.method === "GET") {
+    const params = new URLSearchParams();
+    for (const key of ["view", "q", "level", "offset", "limit"]) {
+      if (url.searchParams.has(key)) params.set(key, url.searchParams.get(key));
+    }
+    return json(res, 200, await storageJson("server", "/admin/charts?" + params, {}, 12000));
+  }
+  const preview = /^\/api\/admin\/library\/charts\/([a-f0-9]{64})\/thumbnail$/.exec(path);
+  if (preview && req.method === "GET") return libraryThumbnail(res, "server", preview[1], true);
+  const change = /^\/api\/admin\/library\/charts\/([a-f0-9]{64})$/.exec(path);
+  if (change && req.method === "PATCH") {
+    const { action, revision } = await accountInput(req);
+    if (!["trash", "restore"].includes(action) || !isDigest(revision)) {
+      throw new AccountError(400, "请指定谱面、操作和列表版本。");
+    }
+    const result = await storageJson("server", "/admin/charts/" + change[1], jsonPost({ action, revision }), 30000);
+    const affected = new Set(result.affected);
+    // Invalidate every matching ZIP, including pre-issued plans and thumbnail loads still in flight.
+    for (const id of affected) {
+      visibilityVersions.set(id, (visibilityVersions.get(id) ?? 0) + 1);
+      for (const prefix of ["server:", "admin:"]) {
+        coverCache.delete(prefix + id);
+        pendingCovers.delete(prefix + id);
+      }
+    }
+    for (const [key, record] of downloadReceipts) {
+      if (record.details.source === "server" && affected.has(record.details.chartId)) downloadReceipts.delete(key);
+    }
+    return json(res, 200, { id: result.id, removedAt: result.removedAt, copies: affected.size });
+  }
   if (path === "/api/admin/library/duplicates" && req.method === "GET") {
     const chartSha256 = url.searchParams.get("chartSha256");
     const musicSha256 = url.searchParams.get("musicSha256");
     if (!isDigest(chartSha256) || !isDigest(musicSha256)) throw new AccountError(400, "需要谱面和音乐的 SHA-256。");
     const params = new URLSearchParams({ chartSha256, musicSha256 });
-    return json(res, 200, await storageJson("server", "/duplicates?" + params, {}, 15000));
+    return json(res, 200, await storageJson("server", "/admin/duplicates?" + params, {}, 15000));
   }
   // The administrator publishes straight to the canonical library. The storage service
   // repeats content and ZIP validation even when the browser preflight was skipped.
@@ -321,6 +365,8 @@ async function adminRoutes(req, res, url) {
     const days = Number(url.searchParams.get("days") || 7);
     if (![1, 7, 30].includes(days)) throw new AccountError(400, "请选择今天、近 7 天或近 30 天。");
     const data = statistics.dashboard(days);
+    const { top } = data;
+    await decorateCharts(top);
     const members = accounts.db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE status='active') AS active,
       count(*) FILTER (WHERE status='pending' AND review_hidden=0) AS pending,
       count(*) FILTER (WHERE registered_at>=?) AS registrations FROM accounts`).get(data.from);
@@ -330,8 +376,11 @@ async function adminRoutes(req, res, url) {
   if (path === "/api/admin/statistics" && req.method === "GET") {
     const data = statistics.report(url.searchParams);
     if (!data) throw new AccountError(400, "统计查询条件无效。");
+    if (data.view === "charts") await decorateCharts(data.items);
     return json(res, 200, data);
   }
+  const roomArt = /^\/api\/admin\/statistics\/charts\/([1-9][0-9]{0,14})\/thumbnail$/.exec(path);
+  if (roomArt && req.method === "GET") return libraryThumbnail(res, "stats", roomArt[1]);
   if (path === "/api/admin/library/oss-cache" && req.method === "POST") {
     const { source, id } = await accountInput(req);
     if (!["pc", "server"].includes(source) || !isDigest(id)) throw new AccountError(400, "请指定谱包来源和 ID。");
@@ -424,11 +473,14 @@ function archiveGrant(mode, bytes, digest, nonce, write = false) {
   return content + "." + createHmac("sha256", deliveryKey).update(domain + content).digest("hex");
 }
 
-async function deliveryPlan(source, id, nonce, username, ordered) {
+async function deliveryPlan(source, id, nonce, username, ordered, r2Only = false) {
   const { bytes, stats } = await storageJson(source, "/charts/" + id + "/revision");
   const digest = stats?.archiveSha256;
   if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) throw new AccountError(413, "谱包过大。");
-  const order = delivery.order(source, username, isDigest(digest));
+  if (r2Only && (!delivery.enabled("cloudflare") || !isDigest(digest))) {
+    throw new AccountError(503, "Cloudflare 下载暂不可用，请稍后重试。");
+  }
+  const order = r2Only ? ["cloudflare"] : delivery.order(source, username, isDigest(digest));
   const routes = order.flatMap(mode => {
     if (mode === "gateway" || mode === "oss") return ordered ? [{ mode }] : [];
     const origin = mode === "mirror" ? mirrorOrigin : deliveryOrigin;
@@ -453,7 +505,7 @@ function ticketFor(id, username, source, chartId, mode) {
 function failedAttempt(receipt, mode, reason) {
   if (receipt.confirmed || receipt.failures.has(mode)) return;
   receipt.failures.add(mode);
-  delivery.outcome(mode, receipt.details.account, reason);
+  if (!receipt.details.r2Only) delivery.outcome(mode, receipt.details.account, reason);
   try { statistics.failure(mode, reason); } catch (error) { activity.warn(error); }
 }
 
@@ -518,12 +570,17 @@ function startReplication() {
 
 async function downloadTransfer(source, id, allowed = true) {
   const fallback = { mode: "proxy", url: `/api/library/charts/${id}/download?source=${source}` };
-  if (!oss.origin || !allowed) return fallback;
+  if (!oss.origin || !allowed) {
+    // Old clients can request an origin ticket without asking for the ordered plan.
+    if (source === "server") await storageJson(source, "/charts/" + id + "/revision");
+    return fallback;
+  }
   try {
     const { key, bytes, stats } = await cacheEntry(source, id);
     const sha256 = stats?.archiveSha256;
     if (await oss.exists(key, bytes)) return { mode: "oss", url: await oss.getUrl(key), bytes, stats, sha256 };
-  } catch {
+  } catch (error) {
+    if (error instanceof AccountError && error.status === 404) throw error;
     // An unavailable backend is different from a cache miss.
     return { ...fallback, outage: true };
   }
@@ -766,10 +823,111 @@ async function limitedTransfer(req, res, load, download) {
   }
 }
 
+// Match both digests. Titles, filenames and the short hash shown on screen are not unique.
+// One request per page, never one ZIP scan per table row. A storage outage must not hide totals.
+async function roomPreviews(identities) {
+  if (!identities.length) return {};
+  const namespace = await runtime.getDurableObjectNamespace("DIRECTORY");
+  const directory = namespace.get(namespace.idFromName("directory"));
+  const response = await directory.fetch(new URL("/stat-previews", publicOrigin).href, jsonPost({ identities }));
+  return response.ok ? response.json() : {};
+}
+
+async function decorateCharts(items) {
+  if (!items.length) return;
+  const details = items.map(item => statistics.detail(item.chartRow));
+  const keys = details.map(d => d?.identity).filter(x => /^[a-f0-9]{64}:[a-f0-9]{64}$/.test(x));
+  const library = keys.length ? await storageJson("server", "/admin/previews", jsonPost(keys), 2500).catch(() => ({})) : {};
+  const rooms = await roomPreviews(keys.filter(k => !library[k]?.hasCover)).catch(() => ({}));
+  for (const [i,item] of items.entries()) {
+    const { chartRow } = item;
+    delete item.chartRow;
+    const detailsForChart = details[i];
+    if (!detailsForChart) continue;
+    const { identity, levels, edgeUntil } = detailsForChart;
+    const chart = library[identity], cache = rooms[identity];
+    item.levels = chart?.levels ?? cache?.levels ?? levels;
+    if (!Object.keys(levels).length && cache?.levels) statistics.rememberLevels(chartRow, cache.levels);
+    if (chart?.hasCover) item.thumbnail = "library/charts/" + chart.id + "/thumbnail";
+    else if (detailsForChart.saved || cache?.cover || edgeUntil > Date.now()) item.thumbnail = "statistics/charts/" + chartRow + "/thumbnail";
+  }
+}
+
+// Keep only a small WebP for room-only songs. Ordinary charts reuse their existing
+// library artwork. Serial, bounded work cannot delay a round or block a statistics receipt.
+const artQueue = new Set();
+let extractingArt = false;
+function queueArtwork(identity) {
+  if (!/^[a-f0-9]{64}:[a-f0-9]{64}$/.test(identity) || artQueue.size >= 64 || artQueue.has(identity)) return;
+  artQueue.add(identity);
+  if (extractingArt) return;
+  extractingArt = true;
+  setImmediate(async () => {
+    for (const key of artQueue) {
+      try {
+        const row = statistics.db.prepare(`SELECT id FROM stat_charts c WHERE identity=?
+          AND NOT EXISTS(SELECT 1 FROM stat_artwork a WHERE a.chart=c.id)`).get(key);
+        if (row && !(await storageJson("server", "/admin/previews", jsonPost([key])))[key]?.hasCover) {
+          await roomThumbnail(row.id);
+        }
+      } catch (error) { activity.warn(error); }
+      finally { artQueue.delete(key); }
+    }
+    extractingArt = false;
+  });
+}
+
+async function retainThumbnail(id, bytes) {
+  const image = await resizeThumbnail(bytes, 96);
+  if (image.status === 200) statistics.saveThumbnail(Number(id), image.data);
+  return image;
+}
+
+async function roomThumbnail(id) {
+  const detail = statistics.detail(Number(id));
+  if (!detail || !/^[a-f0-9]{64}:[a-f0-9]{64}$/.test(detail.identity)) return { status: 404 };
+  if (detail.saved) {
+    const row = statistics.db.prepare("SELECT thumb FROM stat_artwork WHERE chart=?").get(Number(id));
+    if (row) return { status: 200, data: Buffer.from(row.thumb) };
+  }
+  const { identity, edgeUntil } = detail;
+  const entry = (await roomPreviews([identity]))[identity];
+  if (entry?.cover && isDigest(entry.cover) && entry.expiry > Date.now()) {
+    const store = await runtime.getR2Bucket("CHARTS");
+    const file = await store.get(entry.cover + "/cover");
+    if (file && file.size > 0 && file.size <= coverLimit) {
+      return retainThumbnail(id,Buffer.from(await file.arrayBuffer()));
+    }
+  }
+  // Only fetch a temporary room cover when the edge reported an unexpired copy.
+  const secret = process.env.ADX_ROOM_STATS_KEY;
+  if (!deliveryOrigin || !isDigest(secret) || !(edgeUntil > Date.now())) return { status: 404 };
+  const body = JSON.stringify({ at: Date.now(), identity });
+  const proof = createHmac("sha256", secret).update("adx-room-cover-v1\n" + body).digest("hex");
+  const response = await fetch(new URL("/api/bridge/room-cover", deliveryOrigin), {
+    method:"POST", body, headers: { "X-ADX-Room-Cover": proof }, redirect:"error", signal:AbortSignal.timeout(9000)
+  });
+  const size = Number(response.headers.get("content-length"));
+  if (!response.ok || !size || size > coverLimit || !supportedCoverTypes.has(response.headers.get("content-type"))) {
+    await response.body?.cancel();
+    return { status: 404 };
+  }
+  return retainThumbnail(id,Buffer.from(await response.arrayBuffer()));
+}
+
+async function adminThumbnail(res, id) {
+  const upstream = await providerRequest({ method: "GET" }, res, "server", "/admin/charts/" + id + "/thumbnail");
+  return decodeThumbnail(new Response(upstream, { status: upstream.statusCode, headers: upstream.headers }));
+}
+
 async function loadThumbnail(source, id) {
   const response = await fetch(`http://${loopback}:${providerPort(source)}/charts/${id}/thumbnail`, {
     headers: { "x-storage-secret": providerSecret(source) }, signal: AbortSignal.timeout(15_000),
   });
+  return decodeThumbnail(response);
+}
+
+async function decodeThumbnail(response) {
   if (!response.ok) {
     await response.body?.cancel();
     return { status: [404, 422].includes(response.status) ? response.status : 503 };
@@ -785,10 +943,14 @@ async function loadThumbnail(source, id) {
   if (kind === "image/webp" && response.headers.get("x-adx-thumbnail") === "1" && size <= 512 * 1024) {
     return { status: 200, data: sourceImage };
   }
+  return resizeThumbnail(sourceImage);
+}
+
+async function resizeThumbnail(sourceImage, edge = 320) {
   try {
     const image = sharp(sourceImage, { limitInputPixels: 16 * 1024 * 1024, failOn: "error" });
     if (!["jpeg", "png", "webp"].includes((await image.metadata()).format)) return { status: 422 };
-    const data = await image.autoOrient().resize(320, 320, { fit: "inside", withoutEnlargement: true })
+    const data = await image.autoOrient().resize(edge, edge, { fit: "inside", withoutEnlargement: true })
       .webp({ quality: 78 }).toBuffer();
     return { status: 200, data };
   } catch {
@@ -796,8 +958,8 @@ async function loadThumbnail(source, id) {
   }
 }
 
-async function libraryThumbnail(res, source, id) {
-  const key = `${source}:${id}`;
+async function libraryThumbnail(res, source, id, admin = false) {
+  const key = (admin ? "admin" : source) + ":" + id;
   let cover = coverCache.get(key);
   if (cover?.expires < Date.now()) {
     coverCache.delete(key);
@@ -807,13 +969,15 @@ async function libraryThumbnail(res, source, id) {
     let request = pendingCovers.get(key);
     if (!request) {
       if (pendingCovers.size >= 12) return json(res, 429, { error: "Thumbnail queue is busy" });
-      request = loadThumbnail(source, id).then(result => {
+      const load = admin ? adminThumbnail(res, id) : source === "stats" ? roomThumbnail(id) : loadThumbnail(source, id);
+      request = load.then(result => {
+        if (pendingCovers.get(key) !== request) return { status: 404 };
         if (result.status === 200) {
           if (coverCache.size >= 96) coverCache.delete(coverCache.keys().next().value);
-          coverCache.set(key, { ...result, expires: Date.now() + 300_000 });
+          coverCache.set(key, { ...result, expires: Math.min(result.expires ?? Infinity, Date.now() + 300_000) });
         }
         return result;
-      }).finally(() => pendingCovers.delete(key));
+      }).finally(() => { if (pendingCovers.get(key) === request) pendingCovers.delete(key); });
       pendingCovers.set(key, request);
     }
     cover = await request;
@@ -829,8 +993,27 @@ function validLength(req, cap) {
   return typeof length === "string" && /^[0-9]+$/.test(length) && +length > 0 && +length <= cap;
 }
 
-async function library(req, res, url) {
-  const account = accounts.session(sessionToken(req.headers));
+// Only the configured Worker can request this read-only view. A proof covers one method,
+// path and query, expires quickly and is never an account, cookie or reusable archive grant.
+function r2Read(req) {
+  const raw = req.headers["x-adx-r2-read"];
+  if (raw === undefined) return false;
+  const url = new URL(req.url, publicOrigin);
+  const match = /^v1;(\d{13});([0-9a-f]{24});([0-9a-f]{64})$/.exec(raw);
+  const get = req.method === "GET" && /^\/api\/library\/charts(?:\/(?:revision|[a-f0-9]{64}\/(?:identity|thumbnail|transfer)))?$/.test(url.pathname);
+  const receipt = req.method === "POST" && /^\/api\/library\/charts\/download-receipt\/[a-f0-9-]{36}$/.test(url.pathname);
+  if (unified && deliveryOrigin && match && (get || receipt) && Math.abs(Date.now() - Number(match[1])) <= 60_000) {
+    const signed = ["adx-r2-read-v1", match[1], match[2], req.method, url.pathname + url.search].join("\n");
+    const expected = createHmac("sha256", deliveryKey).update(signed).digest();
+    if (timingSafeEqual(expected, Buffer.from(match[3], "hex"))) return match[2];
+  }
+  return false;
+}
+
+async function library(req, res, url, r2Only) {
+  if (!r2Only && req.headers["x-adx-r2-read"] !== undefined) throw new AccountError(403, "Cloudflare 谱库请求校验失败。");
+  const account = r2Only ? { status: "active", username: "[Cloudflare]", download: true, upload: false }
+    : accounts.session(sessionToken(req.headers));
   if (!account) return json(res, 401, { error: "请先登录谱库账号。" });
   if (account.status !== "active") return json(res, 403, { error: "此账号尚未通过谱库审批。" });
   const confirm = /^\/api\/library\/charts\/download-receipt\/([a-f0-9-]{36})$/.exec(url.pathname);
@@ -840,9 +1023,13 @@ async function library(req, res, url) {
   const requested = url.searchParams.get("source") ?? "all";
   const selected = unified && (requested === "all" || (requested === "pc" && req.method === "POST")) ? "server" : requested;
   if (!["all", "pc", "server"].includes(selected)) return json(res, 400, { error: "Invalid chart source" });
+  if (r2Only && selected !== "server" && url.pathname !== "/api/library/charts") {
+    throw new AccountError(404, "此谱面不在公开谱库中。");
+  }
   if (confirm && req.method === "POST") {
     const receipt = downloadReceipts.get(confirm[1]);
-    if (!receipt || receipt.expires <= Date.now() || receipt.details.account !== account.username) {
+    if (!receipt || receipt.expires <= Date.now() || receipt.details.account !== account.username ||
+        !!receipt.details.r2Only !== r2Only) {
       return json(res, 404, { error: "Download receipt unavailable" });
     }
     if (!receipt.confirmed) {
@@ -906,6 +1093,10 @@ async function library(req, res, url) {
   const transfer = /^\/api\/library\/charts\/([a-f0-9]{64})\/transfer$/.exec(url.pathname);
   if (transfer && req.method === "GET" && selected !== "all") {
     const chartId = transfer[1], route = url.searchParams.get("route");
+    const version = visibilityVersions.get(chartId);
+    if (r2Only && ((route !== null && route !== "auto") || url.searchParams.has("receipt"))) {
+      throw new AccountError(403, "此入口只提供 Cloudflare 下载。");
+    }
     if (route === "oss" && url.searchParams.has("receipt")) {
       const id = url.searchParams.get("receipt");
       const row = ticketFor(id, account.username, selected, chartId, "oss");
@@ -913,6 +1104,7 @@ async function library(req, res, url) {
       // Sign only when the ordered client actually reaches the OSS step.
       if (!row.lookup) row.lookup = downloadTransfer(selected, chartId);
       const ticket = await row.lookup;
+      if (downloadReceipts.get(id) !== row) throw new AccountError(404, "下载凭证已失效。");
       const valid = ticket.mode === "oss" && ticket.bytes === row.details.bytes &&
         (!row.digest || ticket.sha256 === row.digest);
       if (!valid) {
@@ -927,13 +1119,18 @@ async function library(req, res, url) {
     }
     const receipt = randomUUID();
     const ordered = route === "auto" && url.searchParams.get("plan") === "2";
-    const plan = ordered || (selected === "server" && route === "auto" && (deliveryOrigin || mirrorOrigin))
-      ? await deliveryPlan(selected, chartId, receipt, account.username, ordered) : null;
+    const plan = r2Only || ordered || (selected === "server" && route === "auto" && (deliveryOrigin || mirrorOrigin))
+      ? await deliveryPlan(selected, chartId, receipt, account.username, ordered, r2Only) : null;
+    if (r2Only && !plan) throw new AccountError(503, "Cloudflare 谱包暂时不可用。");
     const ticket = plan ?? await downloadTransfer(selected, chartId, delivery.order(selected, account.username).includes("oss"));
+    if (selected === "server" && visibilityVersions.get(chartId) !== version) {
+      throw new AccountError(404, "谱面已变更，请刷新列表。");
+    }
     delete ticket.outage;
     if (ticket.mode === "oss" || plan) {
       const details = { transport: ticket.mode, source: selected, chartId: transfer[1], account: account.username,
         bytes: ticket.bytes, receipt };
+      if (r2Only) details.r2Only = true;
       if (downloadReceipts.size >= 4096) downloadReceipts.delete(downloadReceipts.keys().next().value);
       downloadReceipts.set(receipt, { expires: Date.now() + 600_000, details, stats: ticket.stats,
         routes: plan?.routes.map(r => r.mode), ordered, digest: ticket.sha256, failures: new Set(),
@@ -1101,8 +1298,9 @@ async function acceptRoomStats(req, res) {
 
 async function route(req, res) {
   try {
-    if (!admit(req)) return json(res, 429, { error: "Too many requests" });
     if (!req.url?.startsWith("/") || req.url.startsWith("//")) return json(res, 400, { error: "Invalid URL" });
+    req.r2Visitor = r2Read(req);
+    if (!admit(req)) return json(res, 429, { error: "Too many requests" });
     const url = new URL(req.url, publicOrigin);
     const apk = /^\/downloads\/(astrodx-(?:\d+\.){3}\d+-lan\.\d+\.apk)$/.exec(url.pathname);
     if (apk && (req.method === "GET" || req.method === "HEAD")) return await downloadApk(req, res, apk[1]);
@@ -1125,7 +1323,7 @@ async function route(req, res) {
     }
     if (url.pathname.startsWith("/api/accounts/")) return await accountRoutes(req, res, url.pathname);
     if (url.pathname.startsWith("/api/admin/")) return await adminRoutes(req, res, url);
-    if (url.pathname.startsWith("/api/library/")) return await library(req, res, url);
+    if (url.pathname.startsWith("/api/library/")) return await library(req, res, url, Boolean(req.r2Visitor));
     const roomUpload = /^\/api\/room\/\d{4}\/upload$/.test(url.pathname) && req.method === "POST";
     if (roomUpload && !validLength(req, uploadLimit)) return json(res, 413, { error: "Invalid chart package length." });
     if (roomUpload && activeRoomUploads >= 3) return json(res, 429, { error: "Upload slots are in use." });

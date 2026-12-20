@@ -19,6 +19,14 @@ great, good, miss, fast, late, progressMs, fc, ap
 
 ## 在线谱库下载
 
+### Cloudflare 游客下载（可选）
+
+仅当 Cloudflare 入口的 `GET /api/health` 返回 `guestLibrary=true` 时，游客可以打开 `/library`，免登录浏览已发布的统一谱库并下载。`GET /api/accounts/me` 同时返回 `guestLibrary=true`、`downloadRoute="cloudflare"`，未登录时 `account` 仍为空。主服的玩家权限不变。登录、注册、上传申请和直接上传仍执行原有检查，管理接口仅在主服开放。两服房间互相独立。
+
+- 游客可使用 `GET /api/library/charts` 和目录的 `/revision`，以及指定谱面的 `/identity`、`/thumbnail`、`/transfer`、`/download`。用 `source=server` 选择统一谱库。仅下载凭证的回执允许匿名 POST。无需保存或发送账号令牌。
+- 通过此入口获取 `route=auto&plan=2` 时只会拿到单条 Cloudflare 线路。按下文协议校验文件并提交回执。旧接口 `/download` 直接从私有 R2 桶取包。若下架、缺包、线路停用或连接中断，请刷新或稍后重试，禁止自动转到其他入口。新上传在复制完成前可能短暂缺包。
+- 主服仍可按管理员排序选择 Cloudflare 分发，其他线路照原策略回退。Cloudflare 公开入口不使用这些备用线路。目录、摘要、缩略图和临时下载许可仍需主服在线。详情见 [Cloudflare 部署](cloudflare/README.md)。
+
 ### 可排序的下载计划
 
 ADX Android r30、ADX iOS b6、Maj r36 和新版网页使用此流程。流程仅适用于正式谱库。房间谱包、联机状态同步和上传走各自的接口。
@@ -38,8 +46,17 @@ ADX Android r30、ADX iOS b6、Maj r36 和新版网页使用此流程。流程�
 | `POST /api/admin/download-routing` | 提交读取时的 `revision`、布尔值 `autoSkip`、按顺序排列的 `routes`。四个对象各含 `mode` 和布尔值 `enabled`。必须保留一条已配置的线路，版本冲突返回 409。 |
 | `POST /api/admin/download-routing/reset` | 传入只含 `mode` 的对象，清除该线路的自动暂避。手工开关和顺序保持原值。 |
 | `GET /api/admin/dashboard?days=7` | 支持 1、7、30。按北京时间含今天。返回 `counters`、`trend`、`routes`、`top`、`members` 及 `routing`。小时和线路明细从 `deliverySince` 开始，`available=false` 代表没有记录。 |
-| `GET /api/admin/library/duplicates?chartSha256={chart}&musicSha256={music}` | 比较单曲 ZIP 中谱面和音乐各自的 SHA-256。已有谱返回 `chart`，未命中返回空值。 |
-| `POST /api/admin/library/charts` | 以 `application/zip` 发送原始单曲 ZIP 和正确的 Content-Length，最大 24 MiB。主库重新校验和去重。201 为新发布，200 且 `reused=true` 为已有内容。 |
+| `GET /api/admin/statistics?view=charts` | `items` 和看板 `top` 的每首谱带 `levels`（难度位 1 至 7 的等级，可能为空）和可选的 `thumbnail`（相对管理路径）。相同等级在不同难度位仍分别显示。 |
+| `GET /api/admin/statistics/charts/{number}/thumbnail` | 房间独有的统计缩略图。仅使用统计行提供的 `thumbnail`，前置 `/api/admin/` 并用管理员身份请求。正式谱会复用谱库缩略图。 |
+| `GET /api/admin/library/charts` | `view=active`（默认）或 `trash`。`q` 匹配曲名、作者、文件名、ID，`level` 过滤等级。`offset` 从 0 开始，`limit` 默认 20，最大 100。返回 `counts`（两区未筛选总数）、`total`（匹配数）、`items`、`view`、`offset`、`limit` 和 `scanning`。 |
+| `GET /api/admin/library/charts/{id}/thumbnail` | 管理员可查看两区的缩略图。玩家接口只返回已发布的谱面。 |
+| `PATCH /api/admin/library/charts/{id}` | JSON 传 `action`（`trash` 移入回收站或 `restore` 恢复）和该行 `revision`。成功返回 `id`、`copies`、`removedAt`（Unix 毫秒或 null）。参数错误 400，不存在 404，状态冲突或源文件暂不可用 409。请重新加载并核对后再操作。 |
+| `GET /api/admin/library/duplicates?chartSha256={chart}&musicSha256={music}` | 比较谱面和音乐各自的 SHA-256。已有谱返回 `chart`，未命中为空值。回收站命中时另有 `inTrash=true`，请恢复原记录。 |
+| `POST /api/admin/library/charts` | 以 `application/zip` 发送单曲 ZIP 和正确的 Content-Length，最大 24 MiB。主库重新校验和去重。201 为新发布，200 且 `reused=true` 为已有内容，回收站中重复的内容返回 409。 |
+
+列表按谱面与音乐两个摘要分组。`copies` 是主库中同组的记录数，不含远端镜像。`revision` 为空时需等索引完成。删除和恢复会同时影响同组记录，保留文件、远端副本和历史统计。删除后不能新申请下载，通过后台恢复才可重新发布。已签发的短期链接可能继续有效至过期，已收进房间或保存到本地的谱面不会被撤回。
+
+管理网页支持整目录拖放。浏览器逐首查重后，仅将同一目录内的 `maidata.txt`、一份 `track` 音乐和可选的 `bg` 或 `cover` 背景图打包。图片按比例缩到最长边不超过 1280 像素，保留透明通道。音乐和谱面内容保持不变。直接选择 ZIP 会上传原包。
 
 故障自动跳过默认开启。首次失败暂避该账号，90 秒内连续 3 个不同账号失败会让该线路全局暂避 90 秒。成功、手工清除或超时可恢复。单曲缺包只计缺包。所有可用线路都在暂避时允许试探已启用的线路。策略保存在账号数据库中，临时故障状态随网关重启清除。已经签发的第三方短期链接在过期前可能仍可用。
 

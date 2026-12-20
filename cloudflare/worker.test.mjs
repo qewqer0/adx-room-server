@@ -69,6 +69,92 @@ test("private archives only accept scoped, integrity-checked tickets, independen
   assert.equal(sha(Buffer.from(await response.arrayBuffer())), sha(data));
 });
 
+test("opt-in public library uses R2 even for legacy downloads, and never passes the visitor's credentials", async t => {
+  const { data } = fixture(), digest = sha(data);
+  const chart = "/api/library/charts/" + digest, logged = [], reports = [];
+  let disabled = false;
+  const send = await runtime(t, { PUBLIC_R2_LIBRARY: "1", LIBRARY_ORIGIN: address, LIBRARY_DELIVERY_KEY: key }, async req => {
+    const u = new URL(req.url), path = u.pathname + u.search;
+    const proof = req.headers.get("x-adx-r2-read");
+    logged.push(path);
+    if (path === "/api/accounts/me") return Response.json({ account: null, registrationOpen: true });
+    if (path === "/api/library/charts" && req.method === "POST") {
+      assert.equal(proof, null);
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    assert.ok(!req.headers.has("authorization") && !req.headers.has("cookie"));
+    const [v,stamp,bucket,mac] = proof.split(";");
+    assert.equal(v, "v1");
+    assert.match(bucket,/^[a-f0-9]{24}$/);
+    assert.equal(mac, createHmac("sha256", key).update(["adx-r2-read-v1",stamp,bucket,req.method,path].join("\n")).digest("hex"));
+    assert.ok(!path.includes("/download?"));
+    if (path.startsWith(chart + "/transfer?")) {
+      if (disabled) return Response.json({ error: "Disabled" }, { status: 503 });
+      const receipt = randomUUID(), value = ["v1",Date.now()+120000,data.length,digest,receipt].join(".");
+      const grant = value + "." + createHmac("sha256",key).update("adx-archive-get-v1\n" + value).digest("hex");
+      const sha256 = digest;
+      return Response.json({ mode:"ordered", version:2, receipt, sha256, bytes:data.length,
+        routes: [{ mode:"cloudflare", grant, url:address }] });
+    }
+    if (path.includes("/download-receipt/")) reports.push(path);
+    return Response.json({ ok:true });
+  });
+  const headers = new Headers();
+  headers.set("Authorization","Bearer " + key);
+  headers.set("Cookie","adx_session=" + key);
+  headers.set("X-ADX-R2-Read","injected");
+  assert.equal((await (await send("/api/health")).json()).guestLibrary, true);
+  assert.equal((await (await send("/api/accounts/me")).json()).guestLibrary, true);
+  assert.equal((await send("/api/library/charts?q=guest", { headers })).status, 200);
+  assert.equal((await send("/api/library/charts", { ...post({}), headers })).status, 401);
+  assert.equal((await send("/api/admin/library/charts")).status, 404);
+  assert.equal((await send(chart + "/download?source=pc")).status, 404);
+  assert.equal((await send(chart + "/download?source=server")).status, 404);
+  const plan = await (await send(chart + "/transfer?source=server&route=auto&plan=2", {headers})).json();
+  assert.equal(plan.routes.length,1);
+  assert.equal(plan.routes[0].url,origin + "/api/library/archive");
+  const put = ["v1",Date.now()+120000,data.length,digest,randomUUID()].join(".");
+  const grant = put + "." + createHmac("sha256",key).update("adx-archive-put-v1\n" + put).digest("hex");
+  assert.equal((await send("/api/library/archive", {method:"PUT",body:data,headers:{"X-Archive-Grant":grant}})).status,204);
+  const zip = await send(chart + "/download?source=server", { headers });
+  assert.equal(zip.status,200);
+  assert.equal(sha(Buffer.from(await zip.arrayBuffer())),digest);
+  assert.equal(sha(Buffer.from(await (await send("/api/library/archive",{method:"POST",body:plan.routes[0].grant})).arrayBuffer())),digest);
+  disabled = true;
+  assert.equal((await send(chart + "/download?source=server")).status,503);
+  for (let n=0; n<30 && reports.length<2; n++) await new Promise(resolve => setTimeout(resolve,20));
+  assert.ok(reports.some(path => path.includes("result=ok")) && reports.some(path => path.includes("result=missing")));
+  assert.ok(!logged.some(path => path.includes("/download?") || path.includes("route=oss")));
+});
+
+test("a signed statistics lookup can return an unexpired room cover only for the exact two hashes", async t => {
+  const files = { "maidata.txt":Buffer.from("&title=Art Test\n&lv_2=4\n&inote_2=1,E\n"),
+    "track.ogg":Buffer.from("demo"), "bg.png":Buffer.from([137,80,78,71,13,10,26,10]) };
+  const bytes = zipSync(files);
+  const chartHash = sha(Object.keys(files).sort().map(n => [n,files[n].length,sha(files[n])].join("\t")+"\n").join(""));
+  const readKey = randomBytes(32).toString("hex");
+  const send = await runtime(t,{ LIBRARY_ORIGIN:address, ROOM_READ_KEY:readKey, ROOM_STATS_KEY:key },async req => {
+    assert.equal(req.headers.get("X-ADX-Room-Read"), readKey);
+    return new Response(bytes,{ headers: { "Content-Length":String(bytes.length) } });
+  });
+  const path = "/api/bridge/room-cover";
+  const room = await (await send("/api/create",post({name:"owner"}))).json();
+  const check = await send("/api/room/"+room.room.code+"/check",post({chartHash,difficulty:2},room.token));
+  assert.equal(check.status,200);
+  const identity = sha(files["maidata.txt"])+":"+sha(files["track.ogg"]);
+  const signed = (id,at=Date.now()) => {
+    const body = JSON.stringify({ at, identity:id });
+    const proof = createHmac("sha256",key).update("adx-room-cover-v1\n"+body).digest("hex");
+    return send(path,{ method:"POST", body, headers:{ "X-ADX-Room-Cover":proof } });
+  };
+  assert.equal((await send(path,post({identity}))).status,404);
+  assert.equal((await signed(identity,Date.now()-100000)).status,404);
+  assert.equal((await signed(sha(files["maidata.txt"])+":"+sha("wrong"))).status,404);
+  const image = await signed(identity);
+  assert.equal(image.status,200);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()),files["bg.png"]);
+});
+
 test("standalone free room does not need a library, ECS or a new account", async t => {
   const send = await runtime(t, {}, () => new Response(null, { status: 501 }));
   assert.equal((await (await send("/api/health")).json()).library, false);

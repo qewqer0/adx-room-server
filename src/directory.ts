@@ -31,7 +31,7 @@ export class RoomDirectory {
       const day = Math.floor(now / 86_400_000);
       if (day !== this.state.usage.day) this.state.usage = { day, rooms: 0, uploads: 0, bytes: 0, downloads: 0 };
       const result = this.handle(action, input, now);
-      if (action !== "list" && action !== "lookup" && action !== "exists") {
+      if (action !== "list" && action !== "lookup" && action !== "exists" && action !== "stat-previews") {
         save(this.ctx, this.state);
         if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(now + MINUTE);
       }
@@ -43,6 +43,18 @@ export class RoomDirectory {
     const { rooms, charts, reserves, usage } = this.state;
     const code = String(input.code ?? "");
     const hash = String(input.chartHash ?? "");
+    // An internal directory operation only. Never return room identifiers or a ZIP to statistics.
+    if (action === "stat-previews") {
+      if (!Array.isArray(input.identities) || input.identities.length > 50) throw new HttpError(400, "Invalid page.");
+      const wanted = new Set(input.identities);
+      const items: Record<string, { levels: Chart["options"]; cover: string | null; expiry: number }> = {};
+      for (const chart of Object.values(charts)) {
+        const id = chart.identity;
+        if (!id || !wanted.has(id) || chart.expiry <= now || items[id]?.cover) continue;
+        items[id] = { levels: chart.options, cover: chart.hasCover ? chart.objectKey : null, expiry: chart.expiry };
+      }
+      return items;
+    }
     if (action === "list") {
       return { rooms: Object.entries(rooms)
         .filter(([, room]) => room.expiry > now && room.phase === "lobby" && !room.locked && room.players > 0 &&

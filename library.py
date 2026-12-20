@@ -287,6 +287,10 @@ def indexed_item(row):
     return {**meta, "id": chart_id, "filename": filename, "title": meta["title"] or Path(filename).stem, "bytes": size}
 
 
+class CatalogConflict(Exception):
+    """The requested change would overwrite a newer decision about this chart."""
+
+
 class Catalog:
     def __init__(self, data, root, quota):
         self.data, self.root, self.quota = data, root, quota
@@ -316,6 +320,21 @@ class Catalog:
                 if name not in columns:
                     db.execute(f"ALTER TABLE fingerprints ADD COLUMN {name} {sql_type}")
             db.execute("CREATE INDEX IF NOT EXISTS fingerprint_pair ON fingerprints(chart_sha,music_sha)")
+            # Keep visibility independent of the source files and scan/reconciliation cycles.
+            # Repacking, renaming or changing a cover must not republish a removed song.
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS chart_visibility(
+                    content TEXT PRIMARY KEY, version INTEGER NOT NULL, removed_at INTEGER);
+                CREATE TABLE IF NOT EXISTS held_chart_ids(id TEXT PRIMARY KEY, content TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS held_by_content ON held_chart_ids(content);
+                CREATE VIEW IF NOT EXISTS catalog_items AS
+                  SELECT c.*, c.rowid AS sequence, f.raw, f.chart_sha, f.music_sha,
+                    COALESCE(f.chart_sha || ':' || f.music_sha, 'zip:' || f.raw, h.content, 'id:' || c.id) AS content
+                  FROM charts c LEFT JOIN fingerprints f ON f.id=c.id LEFT JOIN held_chart_ids h ON h.id=c.id;
+                CREATE VIEW IF NOT EXISTS published_charts AS
+                  SELECT c.* FROM catalog_items c LEFT JOIN chart_visibility v ON v.content=c.content
+                  WHERE v.removed_at IS NULL;
+            """)
         for partial in self.uploads.glob(".part-*"):
             remove_if_present(partial)
         self.reconcile_uploads()
@@ -442,7 +461,7 @@ class Catalog:
     def identity(self, chart_id):
         """Return only file digests and lengths. Neither a path nor the package leaves the provider."""
         with self.connect() as db:
-            row = db.execute("SELECT path,member,size FROM charts WHERE id=?", (chart_id,)).fetchone()
+            row = db.execute("SELECT path,member,size FROM published_charts WHERE id=?", (chart_id,)).fetchone()
         if not row:
             raise FileNotFoundError()
         path, member, size = row
@@ -466,7 +485,7 @@ class Catalog:
             raise FileNotFoundError()
         # On a fresh scan the background indexer may not yet have reached this song.
         with self.connect() as db:
-            current = db.execute("SELECT path,member,size FROM charts WHERE id=?", (chart_id,)).fetchone()
+            current = db.execute("SELECT path,member,size FROM published_charts WHERE id=?", (chart_id,)).fetchone()
             if current != (path, member, size):
                 raise FileNotFoundError()
             row = db.execute("SELECT chart_sha,music_sha,bare,with_cover,version FROM fingerprints WHERE id=?",
@@ -480,9 +499,9 @@ class Catalog:
         if not ID_PATTERN.fullmatch(digest) or not 0 < size <= MAX_UPLOAD:
             raise ValueError("Provide a ZIP SHA-256 and its byte length")
         with self.connect() as db:
-            rows = db.execute("""SELECT c.id,c.path,c.member,c.size,c.metadata FROM charts c
-                LEFT JOIN fingerprints f ON f.id=c.id WHERE c.size=? AND (c.id=? OR f.raw=? OR f.id IS NULL)
-                ORDER BY c.uploaded, CASE WHEN f.raw=? THEN 0 ELSE 1 END LIMIT 32""",
+            rows = db.execute("""SELECT c.id,c.path,c.member,c.size,c.metadata FROM published_charts c
+                WHERE c.size=? AND (c.id=? OR c.raw=? OR c.raw IS NULL)
+                ORDER BY c.uploaded, CASE WHEN c.raw=? THEN 0 ELSE 1 END LIMIT 32""",
                               (size, digest, digest, digest)).fetchall()
         for row in rows:
             try:
@@ -493,7 +512,7 @@ class Catalog:
 
     def find_room_package(self, digest):
         with self.connect() as db:
-            rows = db.execute("""SELECT c.path,c.member,c.size FROM fingerprints f JOIN charts c ON c.id=f.id
+            rows = db.execute("""SELECT c.path,c.member,c.size FROM fingerprints f JOIN published_charts c ON c.id=f.id
                 WHERE f.bare=? OR f.with_cover=? ORDER BY c.uploaded LIMIT 8""", (digest, digest)).fetchall()
         for path, member, size in rows:
             try:
@@ -513,8 +532,8 @@ class Catalog:
         if not ID_PATTERN.fullmatch(chart_sha) or not ID_PATTERN.fullmatch(music_sha):
             raise ValueError("Provide both the maidata.txt and music SHA-256")
         with self.connect() as db:
-            rows = db.execute("""SELECT c.id,c.path,c.member,c.size,c.metadata FROM fingerprints f
-                JOIN charts c ON c.id=f.id WHERE f.chart_sha=? AND f.music_sha=? ORDER BY c.uploaded LIMIT 16""",
+            rows = db.execute("""SELECT c.id,c.path,c.member,c.size,c.metadata FROM published_charts c
+                WHERE c.chart_sha=? AND c.music_sha=? ORDER BY c.uploaded LIMIT 16""",
                               (chart_sha, music_sha)).fetchall()
         for row in rows:
             try:
@@ -524,12 +543,109 @@ class Catalog:
             except (OSError, BadZipFile, ValueError, NotImplementedError, KeyError, RuntimeError, zlib.error):
                 continue
 
+    def held(self, chart_sha, music_sha):
+        if not all(ID_PATTERN.fullmatch(s) for s in (chart_sha, music_sha)):
+            raise ValueError("Provide both the maidata.txt and music SHA-256")
+        with self.connect() as db:
+            return db.execute("""SELECT 1 FROM chart_visibility WHERE content=? AND removed_at IS NOT NULL""",
+                              (chart_sha + ":" + music_sha,)).fetchone() is not None
+
+    @staticmethod
+    def _admin_revision(row):
+        # Changing the bytes at an indexed path or restoring a song invalidates a stale dialog.
+        return hashlib.sha256(json.dumps(row, separators=(",", ":")).encode()).hexdigest()
+
+    def admin_previews(self, identities):
+        """Look up one statistics page by both digests, including retained catalogue entries."""
+        if not isinstance(identities, list) or len(identities) > 50:
+            raise ValueError()
+        items = {}
+        with self.connect() as db:
+            for key in identities:
+                if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}:[a-f0-9]{64}", key):
+                    raise ValueError()
+                rows = db.execute("""SELECT c.id,c.metadata FROM fingerprints f JOIN charts c ON f.id=c.id
+                    WHERE f.chart_sha=? AND f.music_sha=? ORDER BY c.uploaded,c.id""", key.split(":"))
+                for chart_id, raw in rows:
+                    metadata = json.loads(raw)
+                    cover = bool(metadata.get("hasCover"))
+                    items[key] = {"id": chart_id, "levels": metadata.get("levels", {}), "hasCover": cover}
+                    if cover:
+                        break
+        return items
+
+    _admin_rows = """SELECT c.id,c.path,c.member,c.size,c.metadata,c.uploaded,c.sequence,
+                     c.content,c.raw,v.removed_at,COALESCE(v.version,0)
+                     FROM catalog_items c LEFT JOIN chart_visibility v ON c.content=v.content"""
+
+    def admin_list(self, params):
+        value = lambda key, default="": params.get(key, [default])[0].strip()
+        view = value("view", "active")
+        query, level = value("q").casefold(), value("level")
+        offset, limit = int(value("offset", "0")), int(value("limit", "20"))
+        if view not in ("active", "trash") or len(query) > 200 or len(level) > 24 or offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("请检查筛选条件和分页参数。")
+        with self.connect() as db:
+            rows = db.execute(self._admin_rows + " ORDER BY c.uploaded,c.id").fetchall()
+        # The representative and group match the unified player catalogue, including nested ZIPs.
+        groups = {}
+        for row in rows:
+            groups.setdefault(row[7], []).append(row)
+        counts = {"active": 0, "trash": 0}
+        results = []
+        for group in groups.values():
+            row = group[0]
+            state = "trash" if row[9] is not None else "active"
+            counts[state] += 1
+            if state != view:
+                continue
+            item = indexed_item(row)
+            if query and query not in " ".join((item["title"], item["artist"], item["filename"], item["id"])).casefold():
+                continue
+            if level and not any(self.level_matches(label, level, None, None) for label in item["levels"].values()):
+                continue
+            item.update(removedAt=row[9], uploaded=bool(row[5]), copies=len(group),
+                        revision=self._admin_revision(group) if row[8] else None)
+            newest = row[9] if state == "trash" else row[6] if row[5] else 0
+            results.append((-newest, item["title"].casefold(), item["id"], item))
+        results.sort()
+        return {"items": [r[3] for r in results[offset:offset + limit]], "view": view, "counts": counts,
+                "total": len(results), "limit": limit, "offset": offset, "scanning": self.scanning}
+
+    def set_visibility(self, chart_id, action, revision):
+        if (action not in ("trash", "restore") or not isinstance(revision, str)
+                or not ID_PATTERN.fullmatch(revision) or not ID_PATTERN.fullmatch(chart_id)):
+            raise ValueError("请指定谱面、操作和列表版本。")
+        with self.write_lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT content FROM catalog_items WHERE id=?", (chart_id,)).fetchone()
+            if current is None:
+                raise FileNotFoundError()
+            key = current[0]
+            group = db.execute(self._admin_rows + " WHERE c.content=? ORDER BY c.uploaded,c.id", (key,)).fetchall()
+            row = group[0]
+            if (not row[8] or row[0] != chart_id or (row[9] is None) != (action == "trash")
+                    or self._admin_revision(group) != revision):
+                raise CatalogConflict("谱面或状态已变化，请刷新后重新确认。")
+            removed = int(time.time() * 1000) if action == "trash" else None
+            if removed is not None:
+                # Preserve the block for a known ID during a rescan until fingerprints are rebuilt.
+                db.executemany("INSERT OR REPLACE INTO held_chart_ids(id,content) VALUES(?,?)",
+                               [(r[0], key) for r in group])
+            else:
+                if not any(Path(r[1]).is_file() for r in group):
+                    raise CatalogConflict("源文件暂不可用，请检查谱库后重试。")
+                db.execute("DELETE FROM held_chart_ids WHERE content=?", (key,))
+            db.execute("INSERT OR REPLACE INTO chart_visibility(content,version,removed_at) VALUES (?,?,?)",
+                       (key, row[10] + 1, removed))
+        return {"id": chart_id, "removedAt": removed, "affected": [r[0] for r in group]}
+
     def catalog_revision(self):
         digest = hashlib.sha256(b"adx-catalog-v1\0")
         with self.connect() as db:
             for row in db.execute("""
                 SELECT c.id,c.member,c.size,c.metadata,v.stamp
-                FROM charts c LEFT JOIN volumes v ON v.path=c.path AND c.uploaded=0
+                FROM published_charts c LEFT JOIN volumes v ON v.path=c.path AND c.uploaded=0
                 ORDER BY c.id
             """):
                 digest.update(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
@@ -539,8 +655,8 @@ class Catalog:
     def chart_stats(self, chart_id):
         """Small, storage-internal labels. Do not reopen a ZIP just to count a download."""
         with self.connect() as db:
-            row = db.execute("""SELECT c.metadata,f.chart_sha,f.music_sha,f.raw FROM charts c
-                LEFT JOIN fingerprints f ON f.id=c.id WHERE c.id=?""", (chart_id,)).fetchone()
+            row = db.execute("""SELECT metadata,chart_sha,music_sha,raw FROM published_charts
+                WHERE id=?""", (chart_id,)).fetchone()
         if not row:
             return None
         metadata = json.loads(row[0])
@@ -566,10 +682,10 @@ class Catalog:
         limit = min(200, max(1, int(arg("limit", "50"))))
         with self.connect() as db:
             if arg("unified") == "1":
-                rows = db.execute("""SELECT c.id,c.path,c.member,c.size,c.metadata,f.chart_sha,f.music_sha
-                    FROM charts c LEFT JOIN fingerprints f ON c.id=f.id ORDER BY c.uploaded,c.id""").fetchall()
+                rows = db.execute("""SELECT id,path,member,size,metadata,chart_sha,music_sha
+                    FROM published_charts ORDER BY uploaded,id""").fetchall()
             else:
-                rows = db.execute("SELECT id,path,member,size,metadata FROM charts").fetchall()
+                rows = db.execute("SELECT id,path,member,size,metadata FROM published_charts").fetchall()
         items = []
         seen = set()
         for row in rows:
@@ -645,6 +761,12 @@ class Catalog:
                 raw = pending.read_bytes()
                 bare, covered = room_files(raw)
                 fingerprints = content_pair(raw, bare)
+                with self.connect() as db:
+                    pair = ":".join(fingerprints) if all(fingerprints) else ""
+                    if db.execute("""SELECT 1 FROM chart_visibility
+                                     WHERE content IN (?,?) AND removed_at IS NOT NULL""",
+                                  (pair, "zip:" + chart_id)).fetchone():
+                        raise CatalogConflict("该谱已下架，请联系管理员从回收站恢复。")
                 if all(fingerprints):
                     existing = self.find_content(*fingerprints)
                     if existing:
@@ -664,6 +786,13 @@ class Catalog:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def handle_one_request(self):
+        # A new filter, page or tab cancels pending covers, including idle sockets.
+        try:
+            return super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
     def log_message(self, _format, *args):
         pass
 
@@ -724,11 +853,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if url.path == "/catalog-revision":
                 return self.json({"sha256": self.server.catalog.catalog_revision()})
+            if url.path == "/admin/charts":
+                return self.json(self.server.catalog.admin_list(parse_qs(url.query)))
+            if url.path == "/admin/duplicates":
+                args = parse_qs(url.query)
+                chart = args.get("chartSha256", [""])[0]
+                music = args.get("musicSha256", [""])[0]
+                if self.server.catalog.held(chart, music):
+                    return self.json({"chart": None, "inTrash": True})
+                return self.json({"chart": self.server.catalog.find_content(chart, music)})
+            match = re.fullmatch(r"/admin/charts/([a-f0-9]{64})/thumbnail", url.path)
+            if match:
+                return self.thumbnail(match[1], admin=True)
             if url.path == "/uploaded-archives":
                 # Only completed, validated uploads. The initial read-only catalog is seeded separately.
                 with self.server.catalog.connect() as db:
-                    rows = db.execute("""SELECT c.id,c.size FROM charts c JOIN fingerprints f ON c.id=f.id
-                        WHERE c.uploaded=1 AND c.id=f.raw AND c.member IS NULL ORDER BY c.id""").fetchall()
+                    rows = db.execute("""SELECT id,size FROM published_charts
+                        WHERE uploaded=1 AND id=raw AND member IS NULL ORDER BY id""").fetchall()
                 return self.json({"items": [{"id": row[0], "bytes": row[1]} for row in rows]})
             if url.path == "/charts":
                 return self.json(self.server.catalog.list_charts(parse_qs(url.query)))
@@ -773,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def download(self, chart_id):
         with self.server.catalog.connect() as db:
-            row = db.execute("SELECT path,member,size,metadata FROM charts WHERE id=?", (chart_id,)).fetchone()
+            row = db.execute("SELECT path,member,size,metadata FROM published_charts WHERE id=?", (chart_id,)).fetchone()
         if row is None:
             return self.json({"error": "Chart not found"}, 404)
         file, member, expected_size, metadata = row
@@ -796,7 +937,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def chart_revision(self, chart_id):
         with self.server.catalog.connect() as db:
-            row = db.execute("SELECT path,member,size FROM charts WHERE id=?", (chart_id,)).fetchone()
+            row = db.execute("SELECT path,member,size FROM published_charts WHERE id=?", (chart_id,)).fetchone()
         if row is None:
             raise FileNotFoundError()
         path, member, size = row
@@ -850,9 +991,11 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             connection.close()
 
-    def thumbnail(self, chart_id):
+    def thumbnail(self, chart_id, admin=False):
         with self.server.catalog.connect() as db:
-            row = db.execute("SELECT path,member FROM charts WHERE id=?", (chart_id,)).fetchone()
+            query = ("SELECT path,member FROM charts WHERE id=?" if admin else
+                     "SELECT path,member FROM published_charts WHERE id=?")
+            row = db.execute(query, (chart_id,)).fetchone()
         if row is None:
             return self.json({"error": "Chart not found"}, 404)
         name, member = row
@@ -895,12 +1038,41 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authenticated():
             return
+        if self.path == "/admin/previews":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 8192:
+                    raise ValueError()
+                return self.json(self.server.catalog.admin_previews(json.loads(self.rfile.read(length))))
+            except ValueError:
+                return self.json({"error": "请检查统计页谱面摘要。"}, 400)
+        change = re.fullmatch(r"/admin/charts/([a-f0-9]{64})", self.path)
+        if change:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024:
+                    raise ValueError()
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict) or set(payload) != {"action", "revision"}:
+                    raise ValueError()
+                result = self.server.catalog.set_visibility(change[1], payload["action"], payload["revision"])
+                return self.json(result)
+            except ValueError:
+                return self.json({"error": "请指定谱面、操作和列表版本。"}, 400)
+            except FileNotFoundError:
+                return self.json({"error": "未找到这份谱面。"}, 404)
+            except CatalogConflict as error:
+                return self.json({"error": str(error)}, 409)
+            except sqlite3.Error:
+                return self.json({"error": "谱库状态未能保存，请刷新后重试。"}, 503)
         if self.path == "/activity-events":
             return self.save_activity_events()
         cache = re.fullmatch(r"/charts/([a-f0-9]{64})/oss-cache", self.path)
         if self.path == "/oss-import" or cache:
             try:
                 return self.oss_transfer(cache[1] if cache else None)
+            except CatalogConflict as error:
+                return self.json({"error": str(error)}, 409)
             except OverflowError as error:
                 return self.json({"error": str(error)}, 507)
             except (BadZipFile, ValueError, NotImplementedError, RuntimeError, zlib.error) as error:
@@ -933,6 +1105,8 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             result = self.server.catalog.upload(self.rfile, length)
             self.json(result, 200 if result["reused"] else 201)
+        except CatalogConflict as error:
+            self.json({"error": str(error)}, 409)
         except OverflowError as error:
             self.json({"error": str(error)}, 507)
         except (BadZipFile, ValueError, NotImplementedError, RuntimeError) as error:

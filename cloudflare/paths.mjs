@@ -29,7 +29,7 @@ export function maxInput(method, path) {
   const base = path.split("?")[0];
   return base === "/api/library/charts" || base.endsWith("/package") ? zipLimit : 8192;
 }
-export const requestNames = ["accept", "content-type", "authorization", "cookie", "x-adx-registration", "x-adx-room-stats"];
+export const requestNames = ["accept", "content-type", "authorization", "cookie", "x-adx-registration", "x-adx-room-stats", "x-adx-r2-read"];
 export const responseNames = ["content-type", "content-disposition", "content-security-policy",
   "x-content-type-options", "x-frame-options", "set-cookie", "retry-after", "x-chart-storage",
   "x-chart-id", "x-chart-package", "x-chart-sha256", "x-chart-content", "x-archive-sha256", "etag"];

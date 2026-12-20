@@ -7,7 +7,7 @@ import zlib
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from library import Catalog, OSS_INCOMING, content_pair, oss_request, read_cover, room_digest, room_files
+from library import Catalog, CatalogConflict, OSS_INCOMING, content_pair, oss_request, read_cover, room_digest, room_files
 
 
 def png_cover():
@@ -46,6 +46,75 @@ class CatalogTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.data = self.root / "data"
         self.catalog = Catalog(self.data, self.root, 1024 * 1024)
+
+    def test_trash_survives_rescan_by_pair(self):
+        body = fixture("Identical title")
+        other = io.BytesIO()
+        with ZipFile(io.BytesIO(body)) as src, ZipFile(other, "w") as z:
+            z.writestr("maidata.txt", src.read("maidata.txt"))
+            z.writestr("track.wav", src.read("track.wav") + b"another mix")
+        path = self.root / "single.zip"
+        path.write_bytes(body)
+        with ZipFile(self.root / "collection.zip", "w") as z:
+            z.writestr("same.zip", repack(body))
+            z.writestr("different.zip", other.getvalue())
+        self.catalog.scan()
+        self.catalog.index_fingerprints()
+        before = self.catalog.catalog_revision()
+        songs = self.catalog.admin_list({})
+        self.assertEqual(songs["counts"], {"active": 2, "trash": 0})
+        chosen, = [r for r in songs["items"] if r["copies"] == 2]
+        args = chosen["id"], "trash", chosen["revision"]
+        result = self.catalog.set_visibility(*args)
+        self.assertEqual(len(result["affected"]), 2)
+        self.assertNotEqual(before, self.catalog.catalog_revision())
+        chart, music = content_pair(body)
+        self.assertTrue(self.catalog.held(chart, music))
+        self.assertIsNone(self.catalog.find_content(chart, music))
+        self.assertIsNone(self.catalog.find_package(hashlib.sha256(body).hexdigest(), len(body)))
+        self.assertIsNone(self.catalog.find_room_package(room_digest(room_files(body)[0])))
+        for song_id in result["affected"]:
+            with self.assertRaises(FileNotFoundError):
+                self.catalog.identity(song_id)
+            self.assertIsNone(self.catalog.chart_stats(song_id))
+        with self.assertRaises(CatalogConflict):
+            self.catalog.set_visibility(*args)
+        reboot = Catalog(self.data, self.root, 1024 * 1024)
+        with reboot.connect() as db:
+            db.execute("UPDATE volumes SET stamp='rescan'")
+        reboot.scan()
+        self.assertEqual(reboot.list_charts({})["total"], 1)
+        reboot.index_fingerprints()
+        self.assertEqual(reboot.list_charts({"view": ["trash"]})["total"], 1)
+        self.assertEqual(path.read_bytes(), body)
+        alt = repack(body)
+        with self.assertRaises(CatalogConflict):
+            reboot.upload(io.BytesIO(alt), len(alt))
+        self.assertFalse(list(self.catalog.uploads.iterdir()))
+        row, = reboot.admin_list({"view": ["trash"]})["items"]
+        self.assertIsNotNone(row["removedAt"])
+        reboot.set_visibility(row["id"], "restore", row["revision"])
+        self.assertEqual(reboot.catalog_revision(), before)
+        self.assertEqual(reboot.list_charts({"unified": ["1"]})["total"], 2)
+        self.assertTrue(reboot.find_content(chart, music))
+        with self.assertRaises(CatalogConflict):
+            reboot.set_visibility(*args)
+
+    def test_trash_quota_and_conflicts(self):
+        body = fixture()
+        song = self.catalog.upload(io.BytesIO(body), len(body))
+        row, = self.catalog.admin_list({})["items"]
+        self.assertEqual(row["id"], song["id"])
+        self.catalog.set_visibility(row["id"], "trash", row["revision"])
+        restarted = Catalog(self.data, self.root, len(body))
+        self.assertEqual(restarted.list_charts({})["items"], [])
+        self.assertEqual(restarted.admin_list({"view": ["trash"]})["total"], 1)
+        other = fixture("Extra")
+        with self.assertRaises(OverflowError):
+            restarted.upload(io.BytesIO(other), len(other))
+        with self.assertRaises(CatalogConflict):
+            restarted.set_visibility(row["id"], "restore", row["revision"])
+        self.assertEqual((restarted.uploads / (song["id"] + ".zip")).read_bytes(), body)
 
     def test_nested_archive_is_indexed_without_extracting_and_filtered(self):
         body = fixture()

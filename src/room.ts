@@ -114,7 +114,8 @@ export class GameRoom {
     if (!this.report) return;
     try {
       const { identity, chartHash, title, artist } = chart;
-      const body = JSON.stringify({ ...event, chart: { identity, chartHash, title: text(title, 80), artist: text(artist, 80) } });
+      const body = JSON.stringify({ ...event, chart: { identity, chartHash, title: text(title, 80), artist: text(artist, 80),
+        levels: chart.options, coverUntil: chart.hasCover ? chart.expiry : 0 } });
       const sql = this.ctx.storage.sql;
       sql.exec("CREATE TABLE IF NOT EXISTS reports (seq INTEGER PRIMARY KEY, created INTEGER, payload TEXT)");
       sql.exec("INSERT INTO reports(created,payload) VALUES (?,?)", Date.now(), body);

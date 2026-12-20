@@ -295,8 +295,8 @@ dialog details small { display:block; margin-top:6px }
 .ops-pill.open { color:var(--accent) }
 .ops-pill.paused { color:var(--warn) }
 .ops-pop { display:grid; grid-template-columns:1.4rem minmax(0,1fr) minmax(55px,16%) 58px 58px; align-items:center; gap:10px; font-size:.9rem; text-align:right; padding:11px 0; border-bottom:1px solid var(--line) }
-.ops-pop span:first-child,.ops-pop span:nth-child(2) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left }
-.ops-pop span:first-child,.ops-pop:first-child { color:var(--soft); font-size:.82rem }
+.ops-pop>span:first-child,.ops-pop>span:nth-child(2) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left }
+.ops-pop>span:first-child,.ops-pop:first-child { color:var(--soft); font-size:.82rem }
 .ops-pop:last-child { border:none }
 .ops-pop i,.ops-pop b { height:5px; display:block; border-radius:4px; background:var(--line) }
 .ops-pop b { background:var(--accent) }
@@ -334,7 +334,11 @@ dialog details small { display:block; margin-top:6px }
 #pub-drop { display:grid; justify-items:center; gap:10px; padding:32px 14px; text-align:center; border:1px dashed #506c86; border-radius:10px; background:var(--field) }
 #pub-drop.ready { border-color:var(--accent); background:#1a3b41 }
 #pub-drop svg { width:42px; height:42px; color:var(--accent) }
-#pub-select { margin-top:5px }
+#pub-drop .actions { justify-content:center; margin-top:5px }
+#pub-drop .actions svg { width:18px; height:18px }
+#pub-drop .actions button { padding-inline:12px }
+#pub-scan { color:var(--blue); overflow-wrap:anywhere }
+#pub-scan:empty { display:none }
 .pub-bar { margin-top:20px }
 #pub-state { display:flex; flex-wrap:wrap; gap:2px 12px }
 #pub-state span { white-space:nowrap }
@@ -412,6 +416,97 @@ dialog details small { display:block; margin-top:6px }
   .policy-toggle { min-width:82px; gap:6px; font-size:.8rem }
   .ops-line { column-gap:5px }
 }
+/* Catalogue actions are scoped to a single fingerprint group. */
+.catalog-search { display:grid; grid-template-columns:minmax(0,1fr) 154px auto auto; gap:10px; align-items:end }
+.catalog-views { margin:0; gap:6px }
+#catalog-panel .panel { padding-bottom:12px }
+.catalog-topline { padding-block:18px 12px; border-bottom:1px solid var(--line) }
+#catalog-list { padding:0; margin:0; list-style:none }
+.catalog-row { display:grid; grid-template-columns:54px minmax(170px,1.5fr) minmax(135px,.95fr) minmax(126px,.55fr) auto;
+  align-items:center; gap:17px; padding:14px 0; font-size:.94rem; border-bottom:1px solid var(--line) }
+.catalog-row>div { min-width:0; overflow-wrap:anywhere }
+.catalog-row small,.catalog-row strong { display:block }
+.catalog-row small { margin-top:2px }
+.catalog-row strong { color:var(--text); font-weight:630 }
+.catalog-row .archive-id { font-family:ui-monospace,monospace; color:var(--soft); font-size:.81rem }
+.catalog-image { width:54px; height:54px; position:relative; background:var(--field); color:#8ba1bd; border-radius:7px;
+  display:grid; place-items:center; overflow:hidden; font-size:1.4rem; border:1px solid var(--line) }
+.catalog-image img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover }
+.catalog-levels { display:flex; gap:5px; flex-wrap:wrap; align-items:center; padding:1px 0 }
+.catalog-levels span { padding:3px 7px; background:#233347; border-radius:5px; font-size:.82rem; font-weight:600 }
+.catalog-levels .lv-2 { color:#8fe2c4 }
+.catalog-levels .lv-3 { color:var(--warn) }
+.catalog-levels .lv-4 { color:#ffb4b5 }
+.catalog-levels .lv-5,.catalog-levels .lv-6 { color:#dfc0ff }
+.catalog-levels .lv-1 { color:#95cff9 }
+.catalog-levels .lv-7 { color:#ffa8d7 }
+.song-label { display:grid; grid-template-columns:54px minmax(0,1fr); gap:12px; align-items:center; min-width:0 }
+.song-label-body { display:grid; gap:3px; min-width:0; overflow-wrap:anywhere }
+.song-label .catalog-levels { margin-top:2px }
+.song-label .catalog-levels span { font-variant-numeric:tabular-nums; line-height:1.35; padding:2px 6px }
+.song-label .no-level { color:var(--soft); font-size:.78rem }
+.ops-pop .song-label { grid-template-columns:42px minmax(0,1fr); gap:9px }
+.ops-pop .song-label .catalog-image { height:42px; width:42px }
+.ops-pop .song-label strong { font-weight:600; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.ops-pop .catalog-levels { gap:4px; white-space:normal }
+.ops-pop .catalog-levels span { padding:2px 5px; font-size:.76rem }
+@media(max-width:520px) {
+  .song-label { grid-template-columns:44px minmax(0,1fr); gap:9px }
+  .song-label .catalog-image { width:44px; height:44px }
+  .ops-pop .song-label { grid-template-columns:32px minmax(0,1fr); gap:6px }
+  .ops-pop .song-label .catalog-image { height:32px; width:32px }
+  .ops-pop .song-label-body { display:contents }
+  .ops-pop .song-label .catalog-levels,.ops-pop .song-label .no-level { grid-column:1/-1 }
+}
+.catalog-action { background:transparent; min-width:76px }
+.catalog-action.remove { color:var(--error); border-color:#704450 }
+.catalog-action.remove:hover:not(:disabled) { background:#412731; border-color:#b2636f }
+.catalog-action.restore { color:var(--accent); border-color:#396c6c }
+#catalog-ok.remove { background:#ffa6a2; color:#341116; border-color:#ffa6a2 }
+#catalog-ok.remove:hover:not(:disabled) { background:#ffc2bd }
+#catalog-ok:disabled { opacity:.55 }
+#catalog-info strong { display:block; font-size:1.1rem }
+#catalog-info .catalog-levels { margin:10px 0 }
+#catalog-note { color:var(--soft); font-size:.92rem }
+#catalog-footer { margin-top:12px }
+#catalog-state { font-size:.91rem }
+@media(max-width:930px) {
+  .catalog-row { gap:12px; grid-template-columns:50px minmax(0,1fr) minmax(130px,.75fr) 124px auto }
+  .catalog-image { width:50px; height:50px }
+}
+@media(max-width:780px) {
+  .toolbar { grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px }
+  .toolbar nav { display:contents }
+  .toolbar nav button { font-size:.86rem; padding:5px 0; min-height:44px }
+  .toolbar #refresh { grid-column:4; grid-row:2; font-size:.86rem; padding:6px 0 }
+  .toolbar #refresh span { display:inline }
+  .catalog-search { grid-template-columns:minmax(0,1fr) 110px auto auto }
+  .catalog-row { grid-template-columns:54px minmax(0,1fr) auto; gap:6px 10px }
+  .catalog-row .catalog-image { grid-column:1; grid-row:1/3; align-self:start; margin-top:3px }
+  .catalog-row .catalog-levels { grid-column:2; grid-row:2 }
+  .catalog-row .catalog-size { grid-column:2/-1; grid-row:3; display:flex; gap:3px 10px; font-size:.83rem; align-items:center; flex-wrap:wrap }
+  .catalog-row .catalog-size small { margin:0; font-size:.8rem }
+  .catalog-action { grid-column:3; grid-row:1/3; padding:8px 10px; min-width:62px }
+}
+@media(max-width:600px) {
+  .catalog-search { grid-template-columns:minmax(0,1fr) auto auto }
+  .catalog-search label:first-child { grid-column:1/-1 }
+  .catalog-views button { flex:1 }
+  .catalog-views { width:100% }
+  #catalog-footer { justify-content:center; gap:4px 12px }
+  .catalog-row { grid-template-columns:42px minmax(0,1fr) auto }
+  .catalog-row .catalog-image { width:42px; height:42px; grid-row:1 }
+  .catalog-row small { font-size:.82rem }
+  .catalog-row .catalog-levels { grid-column:1/3; padding-top:4px }
+  .catalog-row .catalog-size { grid-column:1/-1 }
+  #pub-drop { padding:20px 10px }
+  #pub-drop .actions button { padding-inline:9px }
+  #pub-drop .actions { gap:6px }
+}
+@media(max-width:450px) {
+  .toolbar nav .count,.toolbar #refresh svg { display:none }
+  .toolbar nav button,.toolbar #refresh { font-size:.82rem }
+}
 </style>
 </head>
 <body>
@@ -441,6 +536,7 @@ dialog details small { display:block; margin-top:6px }
         <button id="dashboard-tab" aria-pressed="false" aria-controls="dashboard-panel">运营看板</button>
         <button id="account-tab" aria-pressed="true" aria-controls="account-panel">账号管理 <span class="count" id="pending-count"></span></button>
         <button id="request-tab" aria-pressed="false" aria-controls="request-panel">谱面申请 <span class="count" id="review-count"></span></button>
+        <button id="catalog-tab" aria-pressed="false" aria-controls="catalog-panel">谱库管理</button>
         <button id="publish-tab" aria-pressed="false" aria-controls="publish-panel">上传谱面</button>
         <button id="routes-tab" aria-pressed="false" aria-controls="routes-panel">下载线路</button>
         <button id="stats-tab" aria-pressed="false" aria-controls="stats-panel">统计明细</button>
@@ -579,16 +675,49 @@ dialog details small { display:block; margin-top:6px }
         </div>
       </div>
     </section>
+    <section id="catalog-panel" hidden>
+      <div class="row">
+        <div><h2>谱库管理</h2><p class="muted">管理正式谱库。删除后保留源文件和副本，可在回收站恢复。</p></div>
+        <div class="tabs catalog-views" role="group" aria-label="谱面状态">
+          <button id="catalog-active" aria-pressed="true">已发布 <span class="count" id="catalog-active-count">—</span></button>
+          <button id="catalog-trash" aria-pressed="false">回收站 <span class="count" id="catalog-trash-count">—</span></button>
+        </div>
+      </div>
+      <div class="panel ops-block">
+        <form class="catalog-search" id="catalog-filter">
+          <label>搜索谱面<input type="search" id="catalog-q" placeholder="曲名、作者、文件名或编号" maxlength="200" autocomplete="off"></label>
+          <label>等级<input id="catalog-level" placeholder="如 13+" maxlength="24" autocomplete="off"></label>
+          <button class="primary">搜索</button>
+          <button type="reset" class="plain">重置</button>
+        </form>
+        <div class="row catalog-topline">
+          <strong id="catalog-state" role="status"></strong>
+          <small id="catalog-help">同谱同音乐的多个版本合并显示</small>
+        </div>
+        <ul id="catalog-list" aria-label="谱库曲目"></ul>
+        <div class="row" id="catalog-footer" hidden>
+          <button id="catalog-prev">上一页</button>
+          <small id="catalog-page"></small>
+          <button id="catalog-next">下一页</button>
+        </div>
+      </div>
+    </section>
     <section id="publish-panel" hidden>
       <div class="row"><div><h2>上传谱面</h2><p class="muted">管理员直接发布至正式谱库。其他玩家刷新后即可看到新谱。</p></div></div>
       <div class="panel ops-block">
         <div id="pub-drop">
           <svg aria-hidden="true" viewBox="0 0 32 32"><path d="M16 20V4M9 11l7-7 7 7M5 19v6q0 2 2 2h18q2 0 2-2v-6"/></svg>
-          <h3>拖入单曲 ZIP，或从电脑选择</h3>
-          <p class="muted">支持多选，每个文件不超过 24 MiB。每包放一份 maidata.txt 和对应的 track 音乐文件。</p>
+          <h3>拖入单曲 ZIP 或谱面文件夹</h3>
+          <p class="muted">可拖入包含多首歌的总目录。每首歌的 maidata.txt 和 track 音乐放在同一层。</p>
           <input type="file" id="pub-picker" accept=".zip,application/zip" multiple hidden>
-          <button id="pub-select">选择谱包</button>
+          <input type="file" id="pub-directory" webkitdirectory multiple hidden>
+          <div class="actions">
+            <button id="pub-select">选择谱包</button>
+            <button id="pub-folder"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>选择文件夹</button>
+          </div>
+          <small id="pub-scan" role="status"></small>
         </div>
+        <p class="ops-note muted">文件夹只打包谱面、音乐和一张 bg 或 cover 背景图，自动等比压缩图片，长边最多 1280 像素。视频和其他文件不上传。单曲 ZIP 原样上传，每包上限 24 MiB。请核对队列后再开始。</p>
         <div class="row pub-bar">
           <div><strong id="pub-state" role="status">尚未添加谱包</strong>
             <p class="muted">开始后逐个比对谱面和音乐，重复内容自动跳过。</p>
@@ -643,6 +772,18 @@ dialog details small { display:block; margin-top:6px }
     </section>
   </main>
 </div>
+<dialog id="catalog-dialog" aria-labelledby="catalog-title">
+  <form id="catalog-confirm">
+    <h2 id="catalog-title"></h2>
+    <div class="names" id="catalog-info"></div>
+    <p id="catalog-note"></p>
+    <output role="alert"></output>
+    <div class="footer">
+      <button type="button" data-cancel class="plain" autofocus>取消</button>
+      <button class="primary" id="catalog-ok">移入回收站</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="settings" aria-labelledby="settings-title">
   <form id="registration">
     <h2 id="settings-title">注册设置</h2>
@@ -1017,6 +1158,76 @@ submit('bulk', async () => {
 for (const action of ['authorize','hide','restore']) {
   byId(action).onclick = () => review(action, visible.filter(a => selection.has(a.id)));
 }
+function levels(row) {
+      const node = element('span','','catalog-levels');
+      for (const [key,v] of Object.entries(row.levels)) {
+        const label = element('span',v,'lv-'+key);
+        label.title = '难度 ' + key;
+        label.setAttribute('aria-label',label.title + '，等级 ' + v);
+        node.append(label);
+      }
+      return node;
+    }
+function previewList(list) {
+    let covers, observer;
+    function resetCovers() {
+      covers?.abort();
+      observer?.disconnect();
+    }
+    function showCovers() {
+      covers = new AbortController();
+      const {signal} = covers, jobs = [];
+      let busy = 0;
+      async function fetchOne(node) {
+        const headers = new Headers();
+        headers.set('Authorization','Bearer ' + token);
+        const response = await fetch('/api/admin/' + node.dataset.preview, {
+          headers, cache:'no-store', redirect:'error', signal
+        });
+        if (!response.ok || response.headers.get('content-type') !== 'image/webp') return;
+        const blob = await response.blob();
+        if (signal.aborted || !node.isConnected) return;
+        const image = new Image(), url = URL.createObjectURL(blob);
+        image.alt = '';
+        image.onload = image.onerror = () => URL.revokeObjectURL(url);
+        image.src = url;
+        node.append(image);
+      }
+      function tick() {
+        while (!signal.aborted && jobs.length && busy < 3) {
+          busy++;
+          fetchOne(jobs.shift()).catch(() => {}).finally(() => { busy--; tick(); });
+        }
+      }
+      const nodes = list.querySelectorAll('[data-preview]');
+      if ('IntersectionObserver' in window) {
+        observer = new IntersectionObserver((entries, self) => {
+          for (const entry of entries) if (entry.isIntersecting) {
+            self.unobserve(entry.target);
+            jobs.push(entry.target);
+          }
+          tick();
+        }, {rootMargin:'120px 0px'});
+        for (const node of nodes) observer.observe(node);
+      } else { jobs.push(...nodes); tick(); }
+    }
+    return { showCovers, resetCovers };
+}
+const statsPreviews = previewList(byId('stats-list')), popularPreviews = previewList(byId('ops-top'));
+function songLabel(cell, item, title, detail) {
+  cell.className = 'song-label';
+  const image = element('span','♫','catalog-image');
+  image.setAttribute('aria-hidden','true');
+  if (/^(?:library\/charts\/[0-9a-f]{64}|statistics\/charts\/[1-9][0-9]{0,14})\/thumbnail$/.test(item.thumbnail || '')) {
+    image.dataset.preview = item.thumbnail;
+  }
+  const body = element('span','','song-label-body');
+  body.append(element('strong',title));
+  if (detail) body.append(element('small',detail));
+  if (Object.keys(item.levels || {}).length) body.append(levels(item));
+  else body.append(element('small','暂无等级','no-level'));
+  cell.replaceChildren(image,body);
+}
 const statsModes = {
   charts: { hint:'同一谱面文件和音乐在不同来源合并统计。曲目搜索只筛选下方明细。', query:'曲名或曲师',
     sort:{ plays:'游玩人次最多', downloads:'谱库下载最多', rounds:'联机局数最多', packages:'房间发包最多' }},
@@ -1085,13 +1296,14 @@ function renderStats(data) {
     : ['#','玩家昵称',names ? '进房次数' : '服务器','联机局数','最近完赛'];
   const fields = charts ? ['','','downloads','packages','plays','rounds'] : ['','','','rounds','lastAt'];
   const list = byId('stats-list');
-  const makeRow = (values, sub, heading=false) => {
+  const makeRow = (values, sub, heading=false, chart=null) => {
     const node = element('div', '', 'rank-row' + (charts ? '' : ' player') + (heading ? ' rank-head' : ''));
     node.setAttribute('role','row');
     for (const [idx,value] of values.entries()) {
       const col = element('span');
       col.setAttribute('role',heading ? 'columnheader' : 'cell');
-      if (idx === 1 && !heading) {
+      if (idx === 1 && chart) songLabel(col,chart,value,sub);
+      else if (idx === 1 && !heading) {
         col.append(element('strong',value));
         if (sub) col.append(element('small',sub));
       } else col.textContent = typeof value === 'number' ? number(value) : value;
@@ -1105,12 +1317,13 @@ function renderStats(data) {
   const rows = items.map((item,index) => {
     const rank = index + 1 + offset;
     if (charts) return makeRow([rank,item.title || '未命名谱面',item.downloads,item.packages,item.plays,item.rounds],
-      [item.artist, item.ref].filter(Boolean).join(' · '));
+      [item.artist, item.ref].filter(Boolean).join(' · '),false,item);
     return makeRow([rank,item.name,names ? item.sessions : item.server === 'main' ? '主服' : 'Cloudflare',
       item.rounds,zone.format(item.lastAt)], names ? '' : '进房编号 ' + item.ref);
   });
   list.replaceChildren(makeRow(header,'',true), ...rows);
   list.hidden = !rows.length;
+  if (charts && !byId('stats-panel').hidden) statsPreviews.showCovers();
   byId('stats-state').hidden = !!rows.length;
   byId('stats-state').textContent = byId('stats-search').value ? '没有匹配的统计记录。' : '所选时段暂无记录。';
   byId('stats-nav').hidden = !rows.length;
@@ -1125,6 +1338,7 @@ function renderStats(data) {
 async function loadStats(offset=0,scroll=false) {
   clearTimeout(statsTimer);
   const id = ++statsRequest;
+  statsPreviews.resetCovers();
   const params = new URLSearchParams({ view:statsView, offset, days:byId('stats-days').value,
     sort:byId('stats-order').value, q:byId('stats-search').value.trim() });
   const state = byId('stats-state');
@@ -1295,10 +1509,12 @@ const operations = (() => {
     drawTrend();
     drawReport(data);
     const list = byId('ops-top');
+    popularPreviews.resetCovers();
     const topRow = (i,title,count,plays) => {
       const line = element('div','','ops-pop');
       const name = element('span',title);
       name.title = title;
+      if (i) songLabel(name,ranking[i-1],title);
       const track = element('i'), bar = element('b');
       bar.style.width = 100 * (count || 0) / Math.max(1,ranking[0]?.downloads || 0) + '%';
       if (i) { track.append(bar); track.setAttribute('aria-hidden','true'); }
@@ -1309,6 +1525,7 @@ const operations = (() => {
     if (ranking.length) topRow(0,'谱面');
     else list.append(element('p','所选时段暂无下载或游玩记录。','muted ops-note'));
     ranking.forEach((r,i) => topRow(i+1,r.title || '未命名谱面',r.downloads,r.plays));
+    if (!byId('dashboard-panel').hidden) popularPreviews.showCovers();
     const queue = byId('ops-queue');
     queue.replaceChildren();
     for (const [k,n] of [['可用账号',m.active],['账号总数',m.total]]) {
@@ -1524,8 +1741,105 @@ const operations = (() => {
       }
     });
   },1000);
+  const manage = (() => {
+    const base = '/library/charts', limit = 20, list = byId('catalog-list'), footer = byId('catalog-footer');
+    const query = byId('catalog-q'), level = byId('catalog-level'), message = byId('catalog-state');
+    let state = 'active', offset = 0, request = 0, pending = null, debounce;
+    const hints = { active:'同谱同音乐的多个版本合并显示', trash:'源文件仍占用空间，可随时恢复' };
+    const { showCovers, resetCovers } = previewList(list);
+    function ask(row) {
+      const trash = row.removedAt == null, dialog = byId('catalog-dialog'), ok = byId('catalog-ok');
+      pending = {id:row.id,revision:row.revision,action:trash?'trash':'restore',title:row.title};
+      byId('catalog-title').textContent = trash ? '删除这份谱面？' : '恢复这份谱面？';
+      const info = byId('catalog-info');
+      info.replaceChildren(element('strong',row.title),element('small',row.artist || '未标注作者'),levels(row),
+        element('small',sizeText(row.bytes) + ' · 编号 ' + row.id.slice(0,16)));
+      if (row.copies > 1) info.append(element('p','同一份谱面和音乐共有 ' + row.copies + ' 个谱包，将一起处理。'));
+      byId('catalog-note').textContent = trash ?
+        '移入回收站后，玩家无法再申请下载。已发出的直链最长约 5 分钟后失效。源文件、副本和历史统计都会保留。' :
+        '恢复后，玩家刷新正式谱库就能再次看到并下载这份谱面。';
+      ok.textContent = trash ? '移入回收站' : '确认恢复';
+      ok.classList.toggle('remove',trash);
+      dialog.showModal();
+    }
+    function makeRow(row) {
+      const li = element('li','','catalog-row'), cover = element('div','♫','catalog-image');
+      cover.setAttribute('aria-hidden','true');
+      if (row.hasCover) cover.dataset.preview = 'library/charts/' + row.id + '/thumbnail';
+      const name = element('div'), size = element('div',sizeText(row.bytes),'catalog-size');
+      name.append(element('strong',row.title),element('small',row.artist || '未标注作者'));
+      if (row.copies > 1) name.append(element('small',row.copies + ' 个相同谱包'));
+      size.append(element('small',row.id.slice(0,12),'archive-id'));
+      if (row.removedAt != null) size.append(element('small',fmt(row.removedAt) + ' 删除'));
+      const trash = row.removedAt == null, label = trash ? '删除' : '恢复';
+      const action = button(row.revision ? label : '索引中',() => ask(row),
+        'catalog-action ' + (trash ? 'remove':'restore'));
+      action.disabled = !row.revision;
+      action.setAttribute('aria-label',label + ' ' + row.title + ' ' + row.id.slice(0,8));
+      li.append(cover,name,levels(row),size,action);
+      return li;
+    }
+    async function load(start = offset, scroll = false) {
+      clearTimeout(debounce);
+      const n = ++request;
+      resetCovers();
+      footer.hidden = true;
+      list.replaceChildren();
+      list.setAttribute('aria-busy','true');
+      message.textContent = '正在读取谱库…';
+      for (const v of ['active','trash']) byId('catalog-'+v).setAttribute('aria-pressed',String(v === state));
+      byId('catalog-help').textContent = hints[state];
+      const params = new URLSearchParams({view:state,limit,offset:Math.max(0,start),q:query.value.trim(),level:level.value.trim()});
+      try {
+        const data = await call(base+'?'+params);
+        if (request !== n) return;
+        if (!data.items.length && start > 0) return load(Math.max(0,Math.floor((data.total-1)/limit)*limit));
+        offset = data.offset;
+        for (const v of ['active','trash']) byId('catalog-'+v+'-count').textContent = number(data.counts[v]);
+        message.textContent = (params.get('q') || params.get('level') ? '匹配 ' : '共 ') + number(data.total) + ' 首';
+        if (!data.items.length) {
+          list.append(element('li',params.get('q') || params.get('level') ? '没有符合条件的谱面，试试重置筛选。' :
+            state === 'trash' ? '回收站是空的。' : '正式谱库还没有谱面。','empty'));
+        } else {
+          list.append(...data.items.map(makeRow));
+          showCovers();
+        }
+        footer.hidden = data.total <= limit;
+        byId('catalog-prev').disabled = offset === 0;
+        byId('catalog-next').disabled = offset + limit >= data.total;
+        byId('catalog-page').textContent = '第 ' + (offset/limit+1) + ' / ' + Math.ceil(data.total/limit) + ' 页';
+        if (scroll) byId('catalog-panel').scrollIntoView({block:'start'});
+      } catch (e) {
+        if (request === n) message.textContent = e.message || '无法读取谱库，请刷新重试。';
+      } finally {
+        if (request === n) list.setAttribute('aria-busy','false');
+      }
+    }
+    submit('catalog-confirm',async () => {
+      const {id,revision,action,title} = pending;
+      await call(base + '/' + id,'PATCH',{action,revision});
+      await load();
+      notify('《' + title + '》' + (action === 'trash' ? '已移入回收站。' : '已恢复到正式谱库。'));
+    });
+    byId('catalog-dialog').addEventListener('close',() => {pending = null;});
+    for (const v of ['active','trash']) byId('catalog-'+v).onclick = () => {state = v;load(0);};
+    byId('catalog-prev').onclick = () => load(offset - limit,true);
+    byId('catalog-next').onclick = () => load(offset + limit,true);
+    byId('catalog-filter').onsubmit = e => { e.preventDefault(); load(0); };
+    byId('catalog-filter').onreset = e => {
+      e.preventDefault();
+      query.value = level.value = '';
+      load(0);
+    };
+    for (const node of [query,level]) node.oninput = e => {
+      clearTimeout(debounce);
+      if (!e.isComposing) debounce = setTimeout(() => load(0),320);
+    };
+    return {load,leave() { request++; clearTimeout(debounce); resetCovers(); }};
+  })();
   const queue = [], files = byId('pub-files'), picker = byId('pub-picker'), drop = byId('pub-drop');
-  let uploading = false, pause = false;
+  const folderPicker = byId('pub-directory'), scanText = byId('pub-scan');
+  let uploading = false, pause = false, scanning = false, controlsLocked = false;
   const tally = state => queue.filter(item => item.state === state).length;
   function updateQueue() {
     const waiting = tally('waiting'), failed = tally('failed'), sent = tally('sent'), skipped = tally('skipped');
@@ -1539,35 +1853,37 @@ const operations = (() => {
     progress.max = Math.max(1,total);
     progress.value = failed + sent + skipped;
     progress.hidden = !total;
-    byId('pub-clear').disabled = uploading || !total;
+    byId('pub-clear').disabled = scanning || uploading || !total;
     byId('pub-send').hidden = uploading;
-    byId('pub-send').disabled = !waiting;
-    byId('pub-select').disabled = uploading;
+    byId('pub-send').disabled = scanning || !waiting;
+    byId('pub-select').disabled = byId('pub-folder').disabled = uploading || scanning;
     byId('pub-stop').hidden = !uploading;
     byId('pub-stop').disabled = pause;
-    byId('pub-retry').hidden = uploading || !queue.some(item => item.state === 'failed' && item.valid);
-    for (const item of queue) item.remove.disabled = uploading;
+    byId('pub-retry').hidden = scanning || uploading || !queue.some(item => item.state === 'failed' && item.valid);
+    if (controlsLocked !== (uploading || scanning)) {
+      controlsLocked = uploading || scanning;
+      for (const item of queue) item.remove.disabled = controlsLocked;
+    }
   }
   function setFile(item, state, text) {
     item.state = state;
     item.message.textContent = text;
     item.message.className = 'pub-' + state;
   }
-  function addFiles(input) {
-    if (uploading) return;
+  function addFiles(entries) {
     const batch = document.createDocumentFragment();
-    for (const file of input) {
-      const valid = /\.zip$/i.test(file.name) && file.size > 0 && file.size <= 24*1024**2;
-      const li = element('li'), name = element('div',file.name);
-      name.append(element('small',sizeText(file.size)));
-      const item = { file, valid, message:element('span') };
+    for (const entry of entries) {
+      const li = element('li'), name = element('div',entry.name);
+      const detail = element('small',entry.detail || '');
+      name.append(detail);
+      const item = { ...entry, valid:!entry.error, detail, message:element('span') };
       item.remove = button('移除',() => {
         queue.splice(queue.indexOf(item),1);
         li.remove();
         updateQueue();
       },'plain');
-      item.remove.setAttribute('aria-label','从列表移除 ' + file.name);
-      if (!valid) setFile(item,'failed','请选择非空、24 MiB 以内的单曲 ZIP。');
+      item.remove.setAttribute('aria-label','从列表移除 ' + entry.name);
+      if (!item.valid) setFile(item,'failed',entry.error);
       else setFile(item,'waiting','等待上传');
       li.append(name,item.message,item.remove);
       queue.push(item);
@@ -1576,34 +1892,140 @@ const operations = (() => {
     files.append(batch);
     updateQueue();
   }
+  function zipEntry(file, name = file.name) {
+    const valid = /\.zip$/i.test(file.name) && file.size > 0 && file.size <= 24*1024**2;
+    return {file,name,detail:sizeText(file.size),error:valid ? '' : '请选择非空、24 MiB 以内的单曲 ZIP。'};
+  }
+  const songPart = /^(?:maidata\.txt|track\.(?:mp3|ogg|wav|aac|opus)|(?:bg|cover)\.(?:png|jpe?g|webp))$/i;
+  const entryFile = entry => new Promise((resolve,reject) => entry.file(resolve,reject));
+  async function* droppedTree(entry, path = '') {
+    if (entry.name.startsWith('.') || entry.name === '__MACOSX') return;
+    if (entry.isFile) {
+      if (!path || songPart.test(entry.name) || /\.zip$/i.test(entry.name)) {
+        yield {file:await entryFile(entry),path};
+      }
+      return;
+    }
+    if (!entry.isDirectory) return;
+    const reader = entry.createReader();
+    // Directory readers can return the first 100 entries only. Keep going until the empty page.
+    for (;;) {
+      const children = await new Promise((resolve,reject) => reader.readEntries(resolve,reject));
+      if (!children.length) break;
+      for (const child of children) yield* droppedTree(child,path + entry.name + '/');
+    }
+  }
+  async function scanFolders(roots) {
+    if (uploading || scanning) return;
+    scanning = true;
+    scanText.textContent = '正在查找谱面…';
+    updateQueue();
+    const additions = [];
+    let count = 0;
+    try {
+      const {songFiles} = await import('/library/fingerprint.mjs');
+      for (const root of roots) {
+        // Group independently per root, even if two dropped folders have the same display name.
+        const groups = new Map();
+        try {
+          for await (const {file,path} of root) {
+            if (++count % 100 === 0) scanText.textContent = '已检查 ' + count + ' 个文件…';
+            if (!path) { additions.push(zipEntry(file)); continue; }
+            if (path.split('/').some(p => p.startsWith('.') || p === '__MACOSX')) continue;
+            if (!songPart.test(file.name) && !/\.zip$/i.test(file.name)) continue;
+            if (!groups.has(path)) groups.set(path,[]);
+            groups.get(path).push(file);
+          }
+        } catch {
+          additions.push({name:'文件夹读取失败',error:'浏览器无法访问部分文件，请重新选择文件夹。'});
+          continue;
+        }
+        for (const [path,group] of groups) {
+          const name = path.replace(/\/$/,'');
+          if (!group.some(f => /^(maidata\.txt|track\.)/i.test(f.name))) {
+            for (const file of group.filter(f => /\.zip$/i.test(f.name))) additions.push(zipEntry(file,path+file.name));
+            continue;
+          }
+          try {
+            const {chart,music,cover} = songFiles(group);
+            const selected = [chart,music,...(cover ? [cover] : [])];
+            const detail = '文件夹 · ' + sizeText(selected.reduce((sum,f) => sum+f.size,0)) +
+              (cover ? ' · ' + cover.name + ' 待压缩' : ' · 无背景图');
+            additions.push({name,group:selected,detail});
+          } catch(e) {
+            additions.push({name,error:e.message});
+          }
+        }
+      }
+      addFiles(additions);
+      scanText.textContent = additions.length ? '已添加 ' + additions.length + ' 项，请核对队列。' :
+        '没有找到谱面。请确认目录内有 maidata.txt、track 音乐或单曲 ZIP。';
+    } catch {
+      scanText.textContent = '读取失败，请刷新页面或改用“选择文件夹”。';
+    } finally {
+      scanning = false;
+      updateQueue();
+    }
+  }
+  function* chosenFiles(input) {
+    for (const file of input) {
+      const name = file.webkitRelativePath || '';
+      yield {file,path:name.slice(0,name.lastIndexOf('/')+1)};
+    }
+  }
   async function publishFile(item) {
     setFile(item,'busy','正在比对谱面和音乐…');
-    const { fingerprintChartZip } = await import('/library/fingerprint.mjs');
-    let pair;
+    const { fingerprintChartZip, prepareSong, compressCover, packSong } = await import('/library/fingerprint.mjs');
+    let pair, song, body = item.file;
     try {
-      pair = await fingerprintChartZip(new Uint8Array(await item.file.arrayBuffer()));
+      if (item.group) {
+        song = await prepareSong(item.group);
+        pair = song.pair;
+      } else {
+        pair = await fingerprintChartZip(new Uint8Array(await item.file.arrayBuffer()));
+      }
     } catch (e) {
       item.valid = false;
-      throw new Error(/[\u4e00-\u9fff]/.test(e.message) ? e.message : '无法读取这个 ZIP，请检查压缩包是否损坏或加密。');
+      throw new Error(/[\u4e00-\u9fff]/.test(e.message) ? e.message : item.group ?
+        '本地文件已移动或无法读取，请重新选择文件夹。' : '无法读取这个 ZIP，请检查压缩包是否损坏或加密。');
     }
     const match = await call('/library/duplicates?' + new URLSearchParams(pair));
-    if (match.chart) {
-      setFile(item,'skipped','已存在 · ' + (match.chart.title || item.file.name));
+    if (item.group && (match.inTrash || match.chart)) item.detail.textContent = '文件夹 · 未打包';
+    if (match.inTrash) {
+      setFile(item,'skipped','已下架 · 请在谱库管理的回收站恢复');
       return;
+    }
+    if (match.chart) {
+      setFile(item,'skipped','已存在 · ' + (match.chart.title || item.name));
+      return;
+    }
+    if (song) {
+      setFile(item,'busy',song.cover ? '正在压缩背景图…' : '正在打包…');
+      try {
+        const bg = await compressCover(song.cover);
+        body = new Blob([packSong(song,bg)],{type:'application/zip'});
+        item.detail.textContent = '打包后 ' + sizeText(body.size) + (bg ?
+          ' · 背景图 ' + sizeText(song.cover.size) + ' → ' + sizeText(bg.bytes.length) +
+          '（' + bg.width + ' × ' + bg.height + '）' : ' · 无背景图');
+      } catch (e) {
+        item.valid = false;
+        throw e;
+      }
     }
     setFile(item,'busy','正在上传并校验…');
     const headers = new Headers({'Content-Type':'application/zip'});
     headers.set('Authorization', 'Bearer ' + token);
     const response = await fetch('/api/admin/library/charts', {
       method:'POST', redirect:'error', cache:'no-store', credentials:'omit', signal:AbortSignal.timeout(180000),
-      headers, body:item.file
+      headers, body
     });
     const data = await response.json().catch(() => null);
     if (!response.ok || !data?.id) throw new Error(data?.error || '上传失败 (' + response.status + ')');
-    setFile(item,data.reused ? 'skipped' : 'sent',(data.reused ? '已存在 · ' : '已发布 · ') + (data.title || item.file.name));
+    setFile(item,data.reused ? 'skipped' : 'sent',(data.reused ? '已存在 · ' : '已发布 · ') + (data.title || item.name));
   }
   async function publish(retry) {
-    if (uploading) return;
+    if (uploading || scanning) return;
+    scanText.textContent = '';
     uploading = true;
     pause = false;
     const tasks = queue.filter(item => item.valid && item.state === (retry ? 'failed' : 'waiting'));
@@ -1621,22 +2043,39 @@ const operations = (() => {
     } finally {
       uploading = false;
       updateQueue();
+      if (!byId('catalog-panel').hidden) manage.load();
     }
   }
   byId('pub-select').onclick = () => picker.click();
-  picker.onchange = () => { addFiles(picker.files); picker.value=''; };
-  drop.ondragover = e => { e.preventDefault(); if (!uploading) drop.classList.add('ready'); };
+  byId('pub-folder').onclick = () => folderPicker.click();
+  picker.onchange = () => { scanText.textContent = ''; addFiles(Array.from(picker.files,f => zipEntry(f))); picker.value=''; };
+  folderPicker.onchange = () => {
+    const chosen = Array.from(folderPicker.files);
+    folderPicker.value = '';
+    if (chosen.length) scanFolders([chosenFiles(chosen)]);
+  };
+  drop.ondragover = e => { e.preventDefault(); if (!uploading && !scanning) drop.classList.add('ready'); };
   drop.ondragleave = () => drop.classList.remove('ready');
   drop.ondrop = e => {
     e.preventDefault();
     drop.classList.remove('ready');
-    addFiles(e.dataTransfer.files);
+    if (uploading || scanning) return;
+    // Capture handles synchronously. DataTransfer is protected after the drop handler returns.
+    const parts = Array.from(e.dataTransfer.items || []).filter(item => item.kind === 'file');
+    const roots = parts.map(item => {
+      const entry = item.webkitGetAsEntry?.() || item.getAsEntry?.();
+      if (entry) return droppedTree(entry);
+      const file = item.getAsFile();
+      return file ? chosenFiles([file]) : [];
+    });
+    scanFolders(roots.length ? roots : [chosenFiles(Array.from(e.dataTransfer.files))]);
   };
   byId('pub-send').onclick = () => publish(false);
   byId('pub-retry').onclick = () => publish(true);
   byId('pub-stop').onclick = () => { pause = true; updateQueue(); };
   byId('pub-clear').onclick = () => {
     queue.length = 0;
+    scanText.textContent = '';
     files.replaceChildren();
     updateQueue();
   };
@@ -1645,9 +2084,9 @@ const operations = (() => {
     e.preventDefault();
     e.returnValue = true;
   });
-  return { dashboard, policy:updatePolicy, hasDraft:() => dirty };
+  return { dashboard, manage, policy:updatePolicy, hasDraft:() => dirty };
 })();
-const areas = ['dashboard','account','request','publish','routes','stats'];
+const areas = ['dashboard','account','request','catalog','publish','routes','stats'];
 for (const area of areas) {
   byId(area + '-tab').onclick = () => {
     notify('');
@@ -1658,6 +2097,10 @@ for (const area of areas) {
     selection.clear();
     updateSelection();
     byId('refresh').hidden = area === 'publish';
+    if (area === 'catalog') operations.manage.load();
+    else operations.manage.leave();
+    if (area !== 'stats') statsPreviews.resetCovers();
+    if (area !== 'dashboard') popularPreviews.resetCovers();
     if (area === 'dashboard') operations.dashboard();
     if (area === 'routes' && !operations.hasDraft()) operations.policy();
     if (area === 'stats') {
@@ -1687,6 +2130,7 @@ byId('refresh').onclick = async event => {
   current.disabled = true;
   try {
     if (!byId('dashboard-panel').hidden) await operations.dashboard();
+    else if (!byId('catalog-panel').hidden) await operations.manage.load();
     else if (!byId('routes-panel').hidden) await operations.policy();
     else if (!byId('stats-panel').hidden) await loadStats(statsOffset);
     else { await refresh(); notify('列表已刷新。'); }

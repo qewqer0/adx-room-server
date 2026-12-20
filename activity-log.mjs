@@ -85,6 +85,10 @@ export class PlayStatistics {
       PRAGMA busy_timeout=2000;
       CREATE TABLE IF NOT EXISTS stat_charts (
         id INTEGER PRIMARY KEY, identity TEXT UNIQUE NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS stat_chart_details (
+        chart INTEGER PRIMARY KEY, levels TEXT NOT NULL, edge_until INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS stat_artwork (
+        chart INTEGER PRIMARY KEY, updated INTEGER NOT NULL, thumb BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS stat_intervals (
         day INTEGER NOT NULL, chart INTEGER NOT NULL, downloads INTEGER NOT NULL, oss INTEGER NOT NULL,
         packages INTEGER NOT NULL, plays INTEGER NOT NULL, rounds INTEGER NOT NULL, PRIMARY KEY(day,chart)) WITHOUT ROWID;
@@ -145,6 +149,7 @@ export class PlayStatistics {
         ON CONFLICT(identity) DO UPDATE SET title=coalesce(nullif(excluded.title,''),title),
         artist=coalesce(nullif(excluded.artist,''),artist) RETURNING id`)
         .get(key, label(chart.title), label(chart.artist));
+      if (kind !== "download") this.rememberLevels(row.id, chart.levels, server === "edge" ? chart.coverUntil : 0);
       db.prepare(`INSERT INTO stat_intervals VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(day,chart) DO UPDATE SET downloads=downloads+excluded.downloads, oss=oss+excluded.oss,
         packages=packages+excluded.packages, plays=plays+excluded.plays, rounds=rounds+excluded.rounds`)
@@ -222,10 +227,37 @@ export class PlayStatistics {
       sum(recovered) AS recovered,sum(failures) AS failures,sum(timeouts) AS timeouts,
       sum(integrity) AS integrity,sum(missing) AS missing,sum(timed) AS timed,sum(elapsed) AS elapsed
       FROM stat_delivery WHERE hour>=? GROUP BY route`).all(firstHour);
-    const top = this.db.prepare(`SELECT c.title,c.artist,sum(i.downloads) AS downloads,sum(i.plays) AS plays
+    const top = this.db.prepare(`SELECT c.id AS chartRow,c.title,c.artist,sum(i.downloads) AS downloads,sum(i.plays) AS plays
       FROM stat_intervals i JOIN stat_charts c ON c.id=i.chart WHERE i.day>=? GROUP BY c.id
       HAVING sum(i.downloads)+sum(i.plays)>0 ORDER BY downloads DESC,plays DESC,c.id LIMIT 5`).all(firstDay);
     return { days, now, from, since: this.since, deliverySince: this.deliverySince, counters, routes, trend, top };
+  }
+
+  rememberLevels(id, values, edgeUntil = 0) {
+    if (!values || typeof values !== "object" || Array.isArray(values)) return;
+    const levels = {};
+    for (const [slot, value] of Object.entries(values)) {
+      if (/^[1-7]$/.test(slot) && typeof value === "string" && value.trim()) levels[slot] = value.trim().slice(0,20);
+    }
+    if (!Object.keys(levels).length) return;
+    const expiry = Number.isSafeInteger(edgeUntil) && edgeUntil > 0 ? Math.min(edgeUntil, Date.now() + 7 * dayMs) : 0;
+    this.db.prepare(`INSERT INTO stat_chart_details VALUES(?,?,?) ON CONFLICT(chart) DO UPDATE SET
+      levels=excluded.levels,edge_until=max(edge_until,excluded.edge_until)
+      WHERE levels<>excluded.levels OR edge_until<excluded.edge_until`).run(id, JSON.stringify(levels), expiry);
+  }
+
+  detail(id) {
+    const row = this.db.prepare(`SELECT c.identity,d.levels,d.edge_until AS edgeUntil,
+      EXISTS(SELECT 1 FROM stat_artwork a WHERE a.chart=c.id) AS saved FROM stat_charts c
+      LEFT JOIN stat_chart_details d ON c.id=d.chart WHERE c.id=?`).get(id);
+    return row && { identity: row.identity, levels: JSON.parse(row.levels || "{}"), edgeUntil: row.edgeUntil, saved: !!row.saved };
+  }
+
+  saveThumbnail(id, data) {
+    if (data.length > 16384) return;
+    this.db.prepare("INSERT OR IGNORE INTO stat_artwork(chart,updated,thumb) VALUES(?,?,?)").run(id,Date.now(),data);
+    this.db.exec(`DELETE FROM stat_artwork WHERE chart IN (
+      SELECT chart FROM stat_artwork ORDER BY updated DESC,chart DESC LIMIT -1 OFFSET 2048)`);
   }
 
   report(params) {
@@ -244,7 +276,7 @@ export class PlayStatistics {
       "coalesce(sum(packages),0) AS packages, coalesce(sum(plays),0) AS plays, coalesce(sum(rounds),0) AS rounds";
     const totals = this.db.prepare("SELECT " + sums + " FROM stat_intervals WHERE day>=?").get(after);
     const byName = view === "names";
-    const sql = view === "charts" ? `SELECT c.title,c.artist, substr(c.identity,1,12) AS ref, ${sums}
+    const sql = view === "charts" ? `SELECT c.id AS chartRow,c.title,c.artist, substr(c.identity,1,12) AS ref, ${sums}
         FROM stat_intervals i JOIN stat_charts c ON c.id=i.chart WHERE day>=?
         AND instr(lower(c.title || ' ' || c.artist || ' ' || c.identity),lower(?)) GROUP BY c.id`
       : `SELECT name, ${byName ? "count(DISTINCT player) AS sessions" : "server, substr(player,6,8) AS ref"},

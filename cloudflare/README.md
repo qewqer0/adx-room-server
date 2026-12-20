@@ -1,5 +1,15 @@
 # 用 Cloudflare 开联机房间
 
+## 可选的游客谱库
+
+默认关闭。启用后，**任何知道入口地址的人都可以浏览和下载已发布的谱面**。请先确认允许公开分发。游客可以在浏览器打开 `/library`。旧版应用若在本机要求登录，可先使用浏览器。
+
+1. 按下文配置独立私有 `LIBRARY_ZIPS` 桶、统一主库、分发密钥及固定的主服来源。谱包放入私有桶即可，切勿公开桶。先更新主服及启用中的连接器（含 `paths.mjs` 和 `link-agent.mjs`），再更新 Worker。
+2. 在自己的 Worker 配置 `vars` 中设置 `"PUBLIC_R2_LIBRARY": "1"`，发布 Worker。`/api/health` 应包含 `guestLibrary=true`。需要关闭时设为 `"0"` 再发布。
+3. 通过浏览器无痕窗口核对目录、全部难度和下载。检查主服无登录仍需授权、未登录不能上传、管理页不能从备用入口访问。下架后两边都不能再申请新下载，旧短期票据到期后失效。
+
+此入口的谱包只从 R2 读取，包括已登录玩家和旧版直下载请求。若缺包、通道停用或服务异常，界面提示稍后重试，不会通过 OSS、镜像或云服务器中转 ZIP。目录、缩略图、短期授权和统计仍依赖主服。备用联机房间与主服分开，房间临时谱包不进入公开谱库。保持对 Worker 请求、R2 请求和存储用量的监测。
+
 ## 可选的独立谱库存储
 
 先把要保留的谱包导入主谱库并核对音乐、谱面两份摘要。再开启主服的 `ADX_UNIFIED_LIBRARY=1` 和 Worker 的 `PREFER_SERVER_LIBRARY=1`。这样新上传会写入主服，电脑离线也可以查歌。原先只在外部谱库里的文件要先迁过去，开关本身不搬文件。
@@ -91,7 +101,7 @@ python -B library.py --port 18766 --root "D:\MyCharts" --data ".local/catalog" -
 - 保留 `LIBRARY_ORIGIN` 和 HTTPS 证书验证。生成第三把独立的 32 字节随机密钥。用 `npx.cmd --yes wrangler@4.171.0 secret put LIBRARY_LINK_KEY --config cloudflare/wrangler.jsonc` 保存到 Worker。让服务端的 `ADX_LINK_KEY` 等于它。
 - 在服务器上创建私有的环境文件，设置 `ADX_LINK_EDGE` 为 Worker 或 Pages 的 HTTPS 根地址，`ADX_LINK_LIBRARY` 为自己的 HTTPS 谱库根地址，`ADX_LINK_KEY` 为连接密钥。若希望服务端按指纹供谱，同时设置已有的 `ADX_ROOM_READ_KEY`。两端都只用自己的受信任地址。
 - 从已安装依赖的服务端仓库根目录启动 `node --env-file=.local/link.env cloudflare/link-agent.mjs`，环境文件路径按实际情况替换。正式使用时交给系统服务管理。它只主动连固定的 WSS 地址，验证 HTTPS 证书，不开新端口。支持指定的账号与谱库接口，不接收任意网址、房间请求或管理操作。
-- 验证浏览器能打开 `/library`，未登录请求 `/api/library/charts` 应返回 401。登录自己的已授权账号再核对来源、封面和实际下载。链接不可用时检查两边的地址、证书有效期和密钥配置。不要关闭证书校验。需要停用时先确认 HTTPS 回源可用，移除 Worker 的 `LIBRARY_LINK_KEY` 后停用专用进程。
+- 验证浏览器能打开 `/library`。未开启游客谱库时，未登录请求 `/api/library/charts` 应返回 401。登录自己的已授权账号再核对来源、封面和实际下载。链接不可用时检查两边的地址、证书有效期和密钥配置。不要关闭证书校验。需要停用时先确认 HTTPS 回源可用，移除 Worker 的 `LIBRARY_LINK_KEY` 后停用专用进程。
 
 ## 共用注册限制和联机统计
 
