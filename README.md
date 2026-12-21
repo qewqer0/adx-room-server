@@ -50,4 +50,10 @@ python3 -B -m unittest discover -s tests -p 'test_*.py'
 python3 -B tests/run_library_api.py
 ```
 
-测试会启动临时回环服务，用合成谱包验证双端传输、权限和离线回退。安装步骤和数据备份见[部署手册](deploy/README.md)。源码采用 [GPL v3](LICENSE)，请仅分享有权分发的内容。
+测试会启动临时回环服务，用合成谱包验证双端传输、权限和离线回退。安装步骤和数据备份见[部署手册](deploy/README.md)。请仅分享有权分发的内容。
+
+## 许可
+
+本项目的原创服务端代码、网页、部署工具和文档采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。这份许可不向 Anthropic、其关联公司、代表它们行事的人员，以及由它们拥有、运营或控制并为它们利益运行的项目和系统授予使用权。具体范围见第 2 节。
+
+第三方组件保留各自的许可，包括 [fflate 的 MIT 声明](library-fingerprint.mjs#L1)。本许可不涵盖游戏客户端、玩家上传的谱包、音乐或封面。

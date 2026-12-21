@@ -2,6 +2,7 @@
   "name": "adx-room-server",
   "private": true,
   "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=24"
   },
