@@ -17,6 +17,7 @@ test("routing policy is complete, persistent, versioned and never revives disabl
   const second = new DownloadControl(db, config);
   const snapshot = control.report();
   assert.deepEqual(control.order("server","one"),["mirror","cloudflare","gateway"]);
+  assert.deepEqual(control.order("server","one",true,false),["mirror","gateway"]);
   assert.deepEqual(control.order("pc","one"),["gateway"]);
   assert.deepEqual(control.order("server","one",false),["gateway"]);
   for (const routes of [[], [...snapshot.routes, snapshot.routes[0]], snapshot.routes.map(() => snapshot.routes[0]),
@@ -353,6 +354,124 @@ test("storage alarm deletes expired packages and abandoned uploads while retaini
   assert.deepEqual(dropped.sort(), ["abandoned/cover", "abandoned/package", "old/cover", "old/package"]);
   assert.deepEqual(Object.keys(fixture.state().charts), ["current"]);
   assert.deepEqual(fixture.state().reserves, {});
+});
+
+function cacheFixture(charts, { rooms = {}, capacity = 12, erase, rates = {}, reserves = {} } = {}) {
+  const fixture = emulateStorage({
+    rooms, charts, reserves, rates, usage: { day: Math.floor(Date.now()/86400000), rooms: 0, uploads: 0, bytes: 0, downloads: 0 }
+  });
+  const dropped = [];
+  const env = { MAX_STORAGE_BYTES: String(capacity * 2**20), CHARTS: {
+    delete: erase ?? (async keys => { dropped.push(...keys); })
+  }};
+  const directory = new RoomDirectory(fixture.ctx, env);
+  const send = (path, body) => directory.fetch(new Request("https://internal/" + path, {
+    method: "POST", body: JSON.stringify(body)
+  }));
+  const reserve = (size = 1, owner = "first") => send("reserve", { bytes: size * 2**20, source: "test", owner });
+  return { fixture, dropped, env, directory, send, reserve };
+}
+
+const cachedChart = (key, size, age = 600000) => ({
+  objectKey: key, chartHash: key, storedBytes: size * 2**20, expiry: Date.now() + 3600000,
+  lastUsedAt: Date.now() - age
+});
+
+test("cached re-selection changes the private room pin immediately and never exposes hashes in public listings", async () => {
+  const a = "a".repeat(64), b = "b".repeat(64), code = "2345";
+  const chart = key => ({ ...cachedChart(key,4), id:key, options:{5:"12.9"}, title:"Example", identity:key+":"+key });
+  const { fixture, directory, send } = cacheFixture({ [a]:chart(a), [b]:chart(b) },
+    { rooms:{[code]:{expiry:Date.now()+60000,chartHash:null}} });
+  const room = new GameRoom(emulateStorage(null).ctx, { DIRECTORY:{
+    idFromName: name => name,
+    get: () => ({ fetch: (url,init) => directory.fetch(new Request(url,init)) })
+  } });
+  const post = (path,body,token="") => room.fetch(new Request("https://internal/"+path, {
+    method:"POST",headers:{"X-Player":token},body:JSON.stringify(body)
+  }));
+  const { token } = await (await post("create/"+code,{name:"test"})).json();
+  for (const hash of [a,b]) {
+    assert.equal((await post("check",{chartHash:hash,difficulty:5},token)).status,200);
+    assert.equal(fixture.state().rooms[code].chartHash,hash);
+    const listed = (await (await send("list",{})).json()).rooms;
+    assert.equal(listed.length,1);
+    assert.equal(Object.hasOwn(listed[0],"chartHash"),false);
+  }
+});
+
+test("pressure reclaims only the least recent idle package, including its cover, across locked and playing rooms", async () => {
+  const rooms = { "1111": { chartHash: "live", phase: "playing", expiry: Date.now()+60000 },
+    "2222": { chartHash: "locked", locked: true, phase: "lobby", expiry: Date.now()+60000 } };
+  const { reserve, fixture, dropped } = cacheFixture({
+    live: cachedChart("live", 2, 900000), locked: cachedChart("locked", 2, 850000),
+    newer: cachedChart("newer", 2, 300000), older: cachedChart("older", 2, 750000)
+  }, { rooms });
+  assert.equal((await reserve()).status, 200);
+  assert.deepEqual(dropped.sort(), ["older/cover","older/package"]);
+  assert.deepEqual(Object.keys(fixture.state().charts).sort(), ["live","locked","newer"]);
+  assert.deepEqual(fixture.state().pendingDeletes, {});
+});
+
+test("shared selection stays pinned until all rooms release it, including expiry cleanup", async () => {
+  const ref = { chartHash: "same", expiry: Date.now()+60000 };
+  const { directory, send, dropped, reserve } = cacheFixture({
+    same: { ...cachedChart("same", 8), expiry: Date.now()-1 }
+  }, { rooms: { "0001":ref, "0002":ref } });
+  await send("remove", { code: "0001" });
+  await directory.alarm();
+  assert.equal((await reserve()).status, 429);
+  assert.deepEqual(dropped, []);
+  await send("listing", { code:"0002", listing:{ chartHash:null } });
+  await directory.alarm();
+  assert.deepEqual(dropped, ["same/package","same/cover"]);
+});
+
+test("failed plans, near-simultaneous selections, downloads and upload limits cannot discard the cache", async () => {
+  const key = "a".repeat(64);
+  for (const action of ["lookup","download"]) {
+    const { send, reserve, fixture, dropped } = cacheFixture({ [key]:cachedChart(key,8), spare:cachedChart("spare",1) });
+    assert.equal((await send(action, { chartHash:key, source:"test" })).status, 200);
+    assert.equal((await reserve()).status,429);
+    assert.deepEqual(dropped,[]);
+    assert.deepEqual(Object.keys(fixture.state().charts),[key,"spare"]);
+  }
+  const blocked = cacheFixture({ old:cachedChart("old",8) },
+    { rates: { "upload:test":{ until:Date.now()+60000, count:8 } } });
+  assert.equal((await blocked.reserve()).status,429);
+  assert.deepEqual(blocked.dropped,[]);
+  assert.equal(blocked.fixture.state().usage.uploads,0);
+});
+
+test("eviction is durable before I/O, failed deletion survives restart, no double allocation", async () => {
+  let rejectIO;
+  const { fixture, env, reserve } = cacheFixture({ old:cachedChart("old",8) },
+    { erase: () => new Promise((_,reject) => { rejectIO = reject; }) });
+  const first = reserve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fixture.state().charts,{});
+  assert.equal(fixture.state().pendingDeletes.old,8*2**20);
+  assert.equal((await reserve(1,"second")).status,503);
+  rejectIO(new Error("bucket unavailable"));
+  assert.equal((await first).status,503);
+  assert.deepEqual(fixture.state().reserves,{});
+  assert.equal(fixture.state().usage.uploads,0);
+  assert.equal(fixture.state().usage.bytes,0);
+  assert.ok(await fixture.ctx.storage.getAlarm());
+  const drops = [];
+  const restored = new RoomDirectory(fixture.ctx, { ...env, CHARTS: {delete:async keys => drops.push(...keys)} });
+  await restored.alarm();
+  assert.deepEqual(drops,["old/package","old/cover"]);
+  assert.deepEqual(fixture.state().pendingDeletes,{});
+});
+
+test("a 2 GiB cache accepts the 6763 workload and selects expired entries first under pressure", async () => {
+  const used = 242021704 + 21462059;
+  const { reserve, dropped } = cacheFixture({ used:cachedChart("used",used/2**20) }, {capacity:2048});
+  assert.equal((await reserve(5073508/2**20)).status,200);
+  assert.deepEqual(dropped,[]);
+  const old = cacheFixture({ used:cachedChart("used",4,900000), expired:{...cachedChart("expired",4,600000),expiry:Date.now()-1} });
+  assert.equal((await old.reserve()).status,200);
+  assert.deepEqual(old.dropped,["expired/package","expired/cover"]);
 });
 
 test("storage reservations count staged bytes and release capacity after cancellation", async () => {

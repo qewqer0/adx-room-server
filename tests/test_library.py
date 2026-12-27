@@ -1,4 +1,5 @@
 import hashlib
+import json
 import io
 import struct
 import tempfile
@@ -37,6 +38,29 @@ def repack(body):
             if name != "bg.png":
                 changed.writestr("Renamed folder/" + name, original.read(name))
     return output.getvalue()
+
+
+class IndexAndPolicyTests(unittest.TestCase):
+    def test_low_only(self):
+        from library import r2_allowed
+        for labels in [["11+", "11.9"], ["1", "6", "10.0"]]:
+            self.assertFalse(r2_allowed({"levels":dict(enumerate(labels))}))
+        for x in ("12", "12.0", "12+", "13.5", "11?", "?", "0", "15²"):
+            self.assertTrue(r2_allowed({"levels":{"2":"6.0","5":x}}))
+        self.assertTrue(r2_allowed({"levels":{}}))
+        self.assertTrue(r2_allowed({"levels":{"5":"11"}}, 0))
+
+    def test_wmc_index(self):
+        from library import WmcIndex, wmc_compare
+        raw = '全部曲目索引（3）<a href="/song/010001">Ａ &amp; B — X</a>' + (
+            '<a href="/song/000001">Ａ &amp; B — X</a>' * 2)
+        with self.assertRaises(ValueError):
+            WmcIndex.parse(raw.replace('（3）', '（5）'))
+        rows = WmcIndex.parse(raw)
+        song = dict(title="[DX] A & B",artist="X",levels={"5":"12"})
+        values = wmc_compare(rows, [], [(json.dumps(song), 1)])
+        self.assertEqual([r["status"] for r in values], ["trash", "missing", "missing"])
+        self.assertTrue(values[-1]["duplicateId"])
 
 
 class CatalogTests(unittest.TestCase):

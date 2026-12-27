@@ -507,6 +507,34 @@ dialog details small { display:block; margin-top:6px }
   .toolbar nav .count,.toolbar #refresh svg { display:none }
   .toolbar nav button,.toolbar #refresh { font-size:.82rem }
 }
+#wmc-rows { padding:0; list-style:none }
+.wmc-tools { display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;margin:18px 0 12px }
+.wmc-tools>* {width:100%;min-width:0}
+.wmc-batch {border-bottom:1px solid var(--line);padding-bottom:14px}
+.wmc-item {display:grid;grid-template-columns:28px minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:12px;border-bottom:1px solid var(--line);padding:14px 0}
+.wmc-item input {width:20px;height:20px;accent-color:var(--accent)}
+.wmc-item label,.wmc-item small,.wmc-item strong {display:block;overflow-wrap:anywhere}
+.wmc-item label {cursor:pointer;color:var(--text)}
+.wmc-item:has(:checked) {background:#133333}
+.wmc-link {color:var(--accent);display:inline-flex;align-items:center;min-height:44px;overflow-wrap:anywhere}
+#wmc-todo {max-height:35vh;overflow:auto;padding-left:26px}
+#wmc-todo li {border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#wmc-dialog {width:min(600px,94vw);max-height:92vh;overflow:auto;padding:20px}
+#wmc-dialog p {line-height:1.65}
+#wmc-panel h3 {margin:0}
+#wmc-empty {padding:28px 8px;text-align:center;color:var(--soft)}
+@media(max-width:780px) {
+  .wmc-tools {grid-template-columns:1fr 1fr}
+  .wmc-tools input {grid-column:1/-1}
+  .wmc-item {grid-template-columns:24px minmax(0,1fr) auto;gap:6px}
+  .wmc-item>small,.wmc-item>.catalog-levels {grid-column:2/4}
+  .wmc-item a {grid-row:1;grid-column:3}
+  #wmc-filters {display:flex; flex-wrap:wrap}
+  .wmc-batch button,#wmc-pages button {padding:7px 9px;font-size:.85rem}
+  #wmc-queue {width:100%}
+  .catalog-views button {white-space:nowrap;padding-inline:5px}
+}
+
 </style>
 </head>
 <body>
@@ -680,10 +708,32 @@ dialog details small { display:block; margin-top:6px }
         <div><h2>谱库管理</h2><p class="muted">管理正式谱库。删除后保留源文件和副本，可在回收站恢复。</p></div>
         <div class="tabs catalog-views" role="group" aria-label="谱面状态">
           <button id="catalog-active" aria-pressed="true">已发布 <span class="count" id="catalog-active-count">—</span></button>
+          <button id="catalog-wmc" aria-pressed="false">WMC 查缺</button>
           <button id="catalog-trash" aria-pressed="false">回收站 <span class="count" id="catalog-trash-count">—</span></button>
         </div>
       </div>
-      <div class="panel ops-block">
+<section class="panel ops-block" id="wmc-panel" hidden>
+  <div class="row"><h3>WMC 缺谱检查</h3><button id="wmc-check">重新检查</button></div>
+  <p class="muted" role="status" id="wmc-status"></p>
+  <div id="wmc-result" hidden>
+    <div id="wmc-filters" class="tabs" role="group" aria-label="匹配结果"></div>
+    <div class="wmc-tools">
+      <input id="wmc-q" type="search" aria-label="筛选 WMC 谱面" placeholder="搜索曲名、曲师或 ID">
+      <select id="wmc-version" aria-label="版本"></select>
+      <select id="wmc-kind" aria-label="谱面类型"><option value="">全部谱型</option><option>DX</option><option>ST</option><option>宴</option></select>
+      <select id="wmc-oc" aria-label="删除曲"><option value="">全部曲目</option><option value="false">正常谱</option><option value="true">删除曲</option><option value="null">待补详情</option></select>
+    </div>
+    <div class="row wmc-batch">
+      <div class="actions"><button id="wmc-all">全选筛选结果</button><button id="wmc-clear" class="plain">清空选择</button></div>
+      <button id="wmc-queue" class="primary">去 WMC 下载</button>
+    </div>
+    <p class="muted" id="wmc-help">按曲名、曲师、谱型和各难度对照。缺少难度资料的同名曲请人工核对。回收站内的谱面可直接恢复。</p>
+    <ul id="wmc-rows"></ul>
+    <div class="row" id="wmc-pages"><button id="wmc-prev">上一页</button><small id="wmc-page"></small><button id="wmc-next">下一页</button></div>
+  </div>
+</section>
+
+      <div class="panel ops-block" id="local-charts">
         <form class="catalog-search" id="catalog-filter">
           <label>搜索谱面<input type="search" id="catalog-q" placeholder="曲名、作者、文件名或编号" maxlength="200" autocomplete="off"></label>
           <label>等级<input id="catalog-level" placeholder="如 13+" maxlength="24" autocomplete="off"></label>
@@ -838,6 +888,15 @@ dialog details small { display:block; margin-top:6px }
     <div class="footer"><button type="button" data-cancel autofocus>取消</button><button id="apply" class="primary">确认授权</button></div>
   </form>
 </dialog>
+<dialog id="wmc-dialog" aria-labelledby="wmc-title">
+  <div class="row"><h2 id="wmc-title">下载清单</h2><button id="wmc-close">关闭</button></div>
+  <p>点曲名到 WMC 原站下载单曲 ZIP。多首可复制编号，在原站「批量下载 → 自定义多选」按编号查找，按提示完成人机验证。建议选无背景视频版。</p>
+  <div class="actions"><a class="wmc-link" href="https://download.wmc.pub/" target="_blank" rel="noopener noreferrer">打开 WMC 首页 ↗</a><button id="wmc-copy">复制编号</button></div>
+  <ol id="wmc-todo"></ol>
+  <p class="muted">已打开只记录跳转。合集请先解压，单曲 ZIP 可直接拖入上传页。发布后重新检查即可核对入库情况。</p>
+  <button class="primary" id="wmc-upload">去上传谱面</button>
+</dialog>
+
 <script>
 'use strict';
 const byId = id => document.getElementById(id);
@@ -1779,8 +1838,118 @@ const operations = (() => {
       li.append(cover,name,levels(row),size,action);
       return li;
     }
+const W = k => byId('wmc-'+k), chosen = new Set(), opened = new Set();
+    const states={missing:'缺少',review:'待核对',trash:'回收站',owned:'已收录',all:'全部'};
+    let catalog=[],page=0,filter='missing',filtered=[],loaded=0;
+    function songLink(r,text) {
+      const a=element('a',text,'wmc-link');
+      a.target='_blank';a.rel='noopener noreferrer';
+      a.href='https://download.wmc.pub/song/'+encodeURIComponent(r.id);
+      a.onclick=()=>opened.add(r);
+      return a;
+    }
+    function updateCount(){
+      W('queue').textContent='去 WMC 下载 · 已选 '+chosen.size+' 份';
+      W('queue').disabled=W('clear').disabled=!chosen.size;
+    }
+    function renderWmc(reset=false){
+      if(reset) page=0;
+      const query=W('q').value.trim().normalize('NFKC').toLowerCase();
+      const rows=catalog.filter(r=>(!W('version').value||r.version===W('version').value)
+        &&(!W('kind').value||r.kind===W('kind').value)
+        &&(!W('oc').value||String(r.deleted)===W('oc').value)
+        &&(r.title+' '+r.artist+' '+r.id).normalize('NFKC').toLowerCase().includes(query));
+      filtered=rows.filter(r=>filter==='all'||r.status===filter);
+      W('filters').replaceChildren();
+      for(const [key,name] of Object.entries(states)){
+        const n=key==='all'?rows.length:rows.filter(r=>r.status===key).length;
+        const b=button(name+' '+n,()=>{filter=key;renderWmc(true)});
+        b.setAttribute('aria-pressed',String(key===filter));W('filters').append(b);
+      }
+      const allowed=r=>r.status==='missing'||r.status==='review';
+      W('all').disabled=!filtered.some(allowed);
+      W('all').onclick=()=>{filtered.filter(allowed).forEach(r=>chosen.add(r));renderWmc()};
+      W('rows').replaceChildren();
+      const count=Math.ceil(filtered.length/20);
+      if(!count){
+        const msg=element('li',filter==='missing' && rows.length===catalog.length
+          ? (rows.some(r=>r.status==='review'||r.status==='trash')?'暂无明确缺谱，请查看待核对和回收站。':'当前 WMC 索引中的谱面均已收录。')
+          :'当前筛选下没有谱面。');
+        msg.id='wmc-empty';W('rows').append(msg);
+      }
+      for(const r of filtered.slice(page*20,page*20+20)){
+        const li=element('li','','wmc-item'),box=element('input'),name=element('label');
+        box.type='checkbox';box.checked=chosen.has(r);box.disabled=!allowed(r);
+        box.id='wmc-row-'+r.seq;name.htmlFor=box.id;
+        box.onchange=()=>{if(box.checked)chosen.add(r);else chosen.delete(r);updateCount()};
+        name.append(element('strong',r.title),element('small',r.artist+' · '+r.kind+' · '+r.id));
+        const info=[r.version,r.deleted?'删除曲':'',r.duplicateId?'编号重复':null,states[r.status]].filter(Boolean);
+        li.append(box,name,element('small',info.join(' · ')),Object.keys(r.levels).length?levels(r):element('small','详见原站'),songLink(r,'原站 ↗'));
+        W('rows').append(li);
+      }
+      W('pages').hidden=count<=1;
+      W('page').textContent=(page+1)+' / '+count;
+      W('prev').disabled=page===0;W('next').disabled=page+1>=count;
+      updateCount();
+    }
+    async function checkWmc(force){
+      if(!force && loaded && Date.now()-loaded<60000)return;
+      const generation=++request;
+      W('check').disabled=true;W('result').hidden=true;
+      W('status').textContent='正在读取 WMC 全部曲目索引并与主服比对…';
+      try{
+        const data=await call('/library/wmc');
+        if(generation!==request)return;
+        const old=new Set([...chosen].map(r=>r.signature));
+        catalog=data.items.map((r,seq)=>({...r,seq,signature:JSON.stringify([r.id,r.title,r.artist,r.levels])}));
+        chosen.clear();opened.clear();
+        for(const r of catalog)if(old.has(r.signature)&&['missing','review'].includes(r.status))chosen.add(r);
+        W('version').replaceChildren(new Option('全部版本',''));
+        for(const v of new Set(catalog.map(r=>r.version).filter(Boolean)))W('version').add(new Option(v,v));
+        W('q').value=W('kind').value=W('oc').value='';
+        filter='missing';loaded=Date.now();
+        W('status').textContent='WMC '+catalog.length+' 份 · 主服已发布 '+data.count+' 份 · 索引时间 '+zone.format(data.checked*1000)+'（缓存 60 秒）';
+        W('result').hidden=false;renderWmc(true);
+      }catch(e){loaded=0;W('status').textContent=e.message+' 可在 WMC 原站查看索引，稍后重试。'}
+      finally{W('check').disabled=false}
+    }
+    for(const k of ['version','kind','oc'])W(k).onchange=()=>renderWmc(true);
+    W('q').oninput=()=>renderWmc(true);
+    W('check').onclick=()=>checkWmc(true);
+    W('clear').onclick=()=>{chosen.clear();renderWmc()};
+    for(const [key,delta] of [['prev',-1],['next',1]])W(key).onclick=()=>{
+      page+=delta;renderWmc();W('filters').scrollIntoView({block:'start'});
+    };
+    W('queue').onclick=()=>{
+      W('todo').replaceChildren(); W('copy').textContent='复制编号';
+      W('title').textContent='下载清单 · '+chosen.size+' 份';
+      for(const r of chosen){
+        const li=element('li'),a=songLink(r,r.id+' · '+r.kind+' · '+r.title+' ↗');
+        const flag=element('small',opened.has(r)?'已打开':'');
+        a.addEventListener('click',()=>flag.textContent='已打开');
+        li.append(a,element('small',' '+Object.values(r.levels).join(' / ')+(r.duplicateId?' · 编号重复，请核对等级 ':' ')),flag);
+        W('todo').append(li);
+      }
+      W('dialog').showModal();
+    };
+    W('copy').onclick=async()=>{
+      try{await navigator.clipboard.writeText([...chosen].map(r=>r.id).join('\n'));W('copy').textContent='已复制编号'}
+      catch{W('copy').textContent='复制失败，请手动选择编号'}
+    };
+    W('close').onclick=()=>W('dialog').close();
+    W('upload').onclick=()=>{W('dialog').close();loaded=0;byId('publish-tab').click()};
+    byId('catalog-wmc').onclick=()=>{state='wmc';load(0)};
+
     async function load(start = offset, scroll = false) {
       clearTimeout(debounce);
+      const remote = state === 'wmc';
+      W('panel').hidden=!remote; byId('local-charts').hidden=remote;
+      byId('catalog-wmc').setAttribute('aria-pressed',String(remote));
+      if(remote){
+        for(const k of ['active','trash'])byId('catalog-'+k).setAttribute('aria-pressed','false');
+        resetCovers();
+        return checkWmc(true);
+      }
       const n = ++request;
       resetCovers();
       footer.hidden = true;

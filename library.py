@@ -1,6 +1,9 @@
 """Loopback-only chart storage and catalog. One instance per storage location."""
 
 import argparse
+from html.parser import HTMLParser
+from collections import Counter, defaultdict
+import unicodedata
 import hashlib
 import hmac
 import io
@@ -287,6 +290,116 @@ def indexed_item(row):
     return {**meta, "id": chart_id, "filename": filename, "title": meta["title"] or Path(filename).stem, "bytes": size}
 
 
+# WMC public index only. No remote URLs or credentials are supplied by the caller.
+def r2_allowed(meta, minimum=12):
+    levels = list(meta.get("levels", {}).values())
+    return not levels or any(not re.fullmatch(r"[0-9]{1,2}(?:[.][0-9]+|[+])?", value)
+                             or not 0 < float(value.rstrip("+")) < minimum for value in levels)
+
+
+class WmcIndex(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.song = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.song = re.fullmatch(r"/song/([0-9]{1,10})", dict(attrs).get("href") or "")
+            self.label = ""
+
+    def handle_data(self, text):
+        if self.song:
+            self.label += text
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.song:
+            title, _, artist = self.label.partition(" — ")
+            self.rows.append((self.song[1], title.strip(), artist.strip()))
+            self.song = None
+
+    @classmethod
+    def parse(cls, raw):
+        page = cls()
+        page.feed(raw)
+        page.close()
+        total = re.search(r"全部曲目索引[（(]([0-9]+)[）)]", raw)
+        if not total or not 0 < len(page.rows) == int(total[1]) <= 10000:
+            raise ValueError("Incomplete WMC index")
+        return page.rows
+
+
+def wmc_fetch():
+    conn = HTTPSConnection("download.wmc.pub", timeout=10)
+    try:
+        conn.request("GET", "/songs", headers={"Accept": "text/html", "Accept-Encoding": "identity"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise ValueError("WMC unavailable")
+        raw = resp.read(3000001)
+        if len(raw) > 3000000:
+            raise ValueError("Index too large")
+        return WmcIndex.parse(raw.decode("utf-8-sig"))
+    finally:
+        conn.close()
+
+
+def wmc_key(s):
+    return " ".join(unicodedata.normalize("NFKC", s).casefold().split())
+
+
+def wmc_compare(index, snapshot, records):
+    # Keep repeated IDs and repeated titles. One local package can satisfy one WMC row.
+    refs = defaultdict(list)
+    for ref in snapshot:
+        name = ref.get("displayTitle", ref["title"]).strip() or "未知 [DX]"
+        refs[(ref["shortid"], wmc_key(name), wmc_key(ref["artist"]))].append(ref)
+    members = defaultdict(list)
+    for data, removed in records:
+        meta = json.loads(data)
+        members[wmc_key(meta["title"])].append((meta, removed))
+    counts = Counter(row[0] for row in index)
+    result = []
+    for seq, (sid, name, artist) in enumerate(index):
+        ref = next(iter(refs.get((sid, wmc_key(name), wmc_key(artist)), [])), None)
+        if ref:
+            refs[(sid, wmc_key(name), wmc_key(artist))].pop(0)
+        typ = {"00": "ST", "01": "DX"}.get(sid[:2], "宴")
+        bare = "" if name == "未知 [DX]" and ref and not ref["title"] else name
+        full = ("[" + typ + "] " if typ != "宴" else "") + bare
+        oc = ref.get("isOc") if ref else None
+        label = ref["title"] if oc else full.strip()
+        levels = {k: v["raw"] for k, v in ref["levels"].items()} if ref else {}
+        group = members.get(wmc_key(label), [])
+        loose = [wmc_key(name), wmc_key("[OC] " + name), wmc_key(full)]
+        status = "review" if group or any(members.get(k) for k in loose) else "missing"
+        for i, (meta, removed) in enumerate(group):
+            if wmc_key(meta["artist"]) != wmc_key(artist) or (levels and levels != meta["levels"]) or (not levels and (counts[sid] > 1 or typ == "宴")):
+                continue
+            status = "trash" if removed else "owned"
+            group.pop(i)
+            break
+        result.append(dict(id=sid, title=name, artist=artist, kind=typ, version=ref["versionFolder"] if ref else "",
+                           deleted=oc, levels=levels, status=status, duplicateId=counts[sid] > 1))
+    return result
+
+
+def wmc_report(catalog):
+    with catalog.wmc_lock:
+        if not catalog.wmc_rows or time.time() - catalog.wmc_checked >= 60:
+            rows = wmc_fetch()
+            catalog.wmc_rows, catalog.wmc_checked = rows, int(time.time())
+        index, checked = catalog.wmc_rows, catalog.wmc_checked
+    source = catalog.data / "wmc-index.json"
+    refs = json.loads(source.read_text("utf8")) if source.is_file() else []
+    with catalog.connect() as db:
+        rows = db.execute("""SELECT c.metadata,v.removed_at FROM catalog_items c
+            LEFT JOIN chart_visibility v ON c.content=v.content
+            GROUP BY c.content ORDER BY v.removed_at IS NOT NULL,c.id""").fetchall()
+    return dict(checked=checked, count=sum(removed is None for _, removed in rows),
+                items=wmc_compare(index, refs, rows))
+
+
 class CatalogConflict(Exception):
     """The requested change would overwrite a newer decision about this chart."""
 
@@ -294,6 +407,10 @@ class CatalogConflict(Exception):
 class Catalog:
     def __init__(self, data, root, quota):
         self.data, self.root, self.quota = data, root, quota
+        self.wmc_lock = threading.Lock()
+        self.wmc_rows, self.wmc_checked = [], 0
+        policy = data / "r2-min-level"
+        self.r2_min = 12 if policy.is_file() and policy.read_text("ascii").strip() == "12" else 0
         self.uploads = data / "uploads"
         self.uploads.mkdir(parents=True, exist_ok=True)
         self.db = data / "catalog.sqlite3"
@@ -642,7 +759,7 @@ class Catalog:
                        (key, row[10] + 1, removed))
         return {"id": chart_id, "removedAt": removed, "affected": [r[0] for r in group]}
 
-    def catalog_revision(self):
+    def catalog_revision(self, r2=False):
         digest = hashlib.sha256(b"adx-catalog-v1\0")
         with self.connect() as db:
             for row in db.execute("""
@@ -650,6 +767,8 @@ class Catalog:
                 FROM published_charts c LEFT JOIN volumes v ON v.path=c.path AND c.uploaded=0
                 ORDER BY c.id
             """):
+                if r2 and not r2_allowed(json.loads(row[3]), self.r2_min):
+                    continue
                 digest.update(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
                 digest.update(b"\n")
         return digest.hexdigest()
@@ -663,7 +782,7 @@ class Catalog:
             return None
         metadata = json.loads(row[0])
         identity = row[1] + ":" + row[2] if row[1] and row[2] else None
-        return {"identity": identity, "title": (metadata.get("title") or "")[:80],
+        return {"identity": identity, "r2Allowed": r2_allowed(metadata, self.r2_min), "title": (metadata.get("title") or "")[:80],
                 "artist": (metadata.get("artist") or "")[:80], "archiveSha256": row[3]}
 
     def list_charts(self, params):
@@ -698,6 +817,8 @@ class Catalog:
                 seen.add(pair)
             item = indexed_item(row)
             if q and q not in f"{item['title']} {item['artist']} {item['filename']}".casefold():
+                continue
+            if arg("r2") == "1" and not r2_allowed(item, self.r2_min):
                 continue
             labels = [label for key, label in item["levels"].items() if not slot or slot == key]
             if not any(self.level_matches(label, level, minimum, maximum) for label in labels):
@@ -854,7 +975,12 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/health":
                 return self.json({"ok": True})
             if url.path == "/catalog-revision":
-                return self.json({"sha256": self.server.catalog.catalog_revision()})
+                return self.json({"sha256": self.server.catalog.catalog_revision(url.query == "r2=1")})
+            if url.path == "/admin/wmc":
+                try:
+                    return self.json(wmc_report(self.server.catalog))
+                except (ValueError, OSError, HTTPException, KeyError):
+                    return self.json({"error": "WMC 曲目索引暂时无法读取或不完整，请稍后再试。"}, 503)
             if url.path == "/admin/charts":
                 return self.json(self.server.catalog.admin_list(parse_qs(url.query)))
             if url.path == "/admin/duplicates":
@@ -870,9 +996,9 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/uploaded-archives":
                 # Only completed, validated uploads. The initial read-only catalog is seeded separately.
                 with self.server.catalog.connect() as db:
-                    rows = db.execute("""SELECT id,size FROM published_charts
+                    rows = db.execute("""SELECT id,size,metadata FROM published_charts
                         WHERE uploaded=1 AND id=raw AND member IS NULL ORDER BY id""").fetchall()
-                return self.json({"items": [{"id": row[0], "bytes": row[1]} for row in rows]})
+                return self.json({"items": [{"id": row[0], "bytes": row[1], "r2Allowed": r2_allowed(json.loads(row[2]), self.server.catalog.r2_min)} for row in rows]})
             if url.path == "/charts":
                 return self.json(self.server.catalog.list_charts(parse_qs(url.query)))
             if url.path == "/duplicates":

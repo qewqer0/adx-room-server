@@ -119,7 +119,7 @@ function downloaded(details, stats) {
 
 const bindings = {
   MAX_PLAYERS: "4", MAX_PACKAGE_BYTES: String(uploadLimit), MAX_ROOM_CHARTS: "30",
-  MAX_STORAGE_BYTES: "268435456", MAX_UPLOADS_PER_DAY: "150", MAX_UPLOAD_BYTES_PER_DAY: "536870912",
+  MAX_STORAGE_BYTES: "2147483648", MAX_UPLOADS_PER_DAY: "150", MAX_UPLOAD_BYTES_PER_DAY: "536870912",
   MAX_DOWNLOADS_PER_DAY: "3000", MAX_ROOMS_PER_DAY: "500", MAX_ACTIVE_ROOMS: "50",
   CHART_TTL_SECONDS: "86400", ALLOW_UPLOADS: "true", ALLOW_CREATE: "true",
 };
@@ -306,6 +306,9 @@ async function accountRoutes(req, res, path) {
 async function adminRoutes(req, res, url) {
   requireAdmin(req);
   const path = url.pathname;
+  if (path === "/api/admin/library/wmc" && req.method === "GET") {
+    return json(res, 200, await storageJson("server", "/admin/wmc", {}, 20000));
+  }
   if (path === "/api/admin/library/charts" && req.method === "GET") {
     const params = new URLSearchParams();
     for (const key of ["view", "q", "level", "offset", "limit"]) {
@@ -477,10 +480,10 @@ async function deliveryPlan(source, id, nonce, username, ordered, r2Only = false
   const { bytes, stats } = await storageJson(source, "/charts/" + id + "/revision");
   const digest = stats?.archiveSha256;
   if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) throw new AccountError(413, "谱包过大。");
-  if (r2Only && (!delivery.enabled("cloudflare") || !isDigest(digest))) {
+  if (r2Only && (stats?.r2Allowed === false || !delivery.enabled("cloudflare") || !isDigest(digest))) {
     throw new AccountError(503, "Cloudflare 下载暂不可用，请稍后重试。");
   }
-  const order = r2Only ? ["cloudflare"] : delivery.order(source, username, isDigest(digest));
+  const order = r2Only ? ["cloudflare"] : delivery.order(source, username, isDigest(digest), stats?.r2Allowed !== false);
   const routes = order.flatMap(mode => {
     if (mode === "gateway" || mode === "oss") return ordered ? [{ mode }] : [];
     const origin = mode === "mirror" ? mirrorOrigin : deliveryOrigin;
@@ -531,8 +534,24 @@ function startReplication() {
   const replica = mirrorOrigin && createHash("sha256").update(mirrorOrigin + "\n" + deliveryOrigin).digest("hex");
   const archive = new URL("/api/library/archive", deliveryOrigin);
   let backoff = 0;
-  async function copy({ id, bytes }) {
+  async function copy({ id, bytes, r2Allowed = true }) {
     if (!isDigest(id) || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) return;
+    if (!r2Allowed) {
+      if (!replica || copied.get(id, replica)) return;
+      // The mirror verifies the existing Ed25519 copy grant and the exact ZIP digest.
+      const body = await uploadedArchive(id, bytes);
+      if (body.length !== bytes || createHash("sha256").update(body).digest("hex") !== id) throw new Error("Invalid upload");
+      const grant = ["v1", Date.now()+180000, bytes, id, randomUUID()].join(".");
+      const proof = sign(null, Buffer.from("adx-mirror-direct-v1\n"+grant), mirrorSigning).toString("hex");
+      const response = await fetch(new URL("/api/library/replicate", mirrorOrigin), {
+        method:"PUT", redirect:"error", body, signal:AbortSignal.timeout(180000),
+        headers:{"Content-Type":"application/zip","X-Archive-Grant":grant+"."+proof}
+      });
+      await response.body?.cancel();
+      if (response.status !== 204) throw new Error("Direct mirror copy failed");
+      mark.run(id, replica);
+      return;
+    }
     if (!copied.get(id, deliveryOrigin)) {
       const body = await uploadedArchive(id, bytes);
       if (body.length !== bytes || createHash("sha256").update(body).digest("hex") !== id) throw new Error("Invalid upload");
@@ -1164,7 +1183,7 @@ async function library(req, res, url, r2Only) {
     const sources = selected === "all" ? ["pc", "server"] : [selected];
     const revisions = await Promise.all(sources.map(async (source) => {
       try {
-        const { sha256 } = await storageJson(source, "/catalog-revision");
+        const { sha256 } = await storageJson(source, r2Only ? "/catalog-revision?r2=1" : "/catalog-revision");
         return isDigest(sha256) ? { source, sha256 } : { source, unsupported: true };
       } catch (error) {
         return error.status === 404 ? { source, unsupported: true } : { source, offline: true };
@@ -1180,6 +1199,8 @@ async function library(req, res, url, r2Only) {
       { source: selected, items: [], total: 0, online: true, scanning: false }
     ] });
     if (unified) url.searchParams.set("unified", "1");
+    if (r2Only) url.searchParams.set("r2", "1");
+    else url.searchParams.delete("r2");
     const sources = selected === "all" ? ["pc", "server"] : [selected];
     const result = await Promise.all(sources.map(async (source) => {
       const path = "/charts" + url.search;

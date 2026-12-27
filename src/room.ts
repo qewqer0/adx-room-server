@@ -183,7 +183,8 @@ export class GameRoom {
           this.chartPublisher(room, key, data.chartHash, slot, data.round);
         }
         this.select(room, chart, slot);
-        await this.persist(room, this.advance(room, Date.now()));
+        this.advance(room, Date.now());
+        await this.persist(room, true);
         this.broadcast(room);
         return json(this.snapshot(room, key));
       }
@@ -191,7 +192,7 @@ export class GameRoom {
         const chart = room.chart;
         if (!chart || chart.expiry <= now || request.headers.get("X-Chart-Package") !== chart.id ||
             (action === "cover" && !chart.hasCover)) throw new HttpError(404, "Chart is unavailable in this room.");
-        await registry(this.env, "download", { source: request.headers.get("x-room-source") });
+        await registry(this.env, "download", { source: request.headers.get("x-room-source"), chartHash: chart.chartHash });
         const blob = await this.env.CHARTS.get(chart.objectKey + "/" + action);
         if (!blob) throw new HttpError(404, "Chart expired. Share it again.");
         console.log("chart_download", { type: action, bytes: blob.size });
@@ -293,6 +294,7 @@ export class GameRoom {
     if (!/^[1-7]$/.test(slot) || !Object.hasOwn(chart.options, slot)) throw new HttpError(400, "Unavailable difficulty.");
     if (room.chart?.id === chart.id && room.slot === slot) {
       room.chart.identity ??= chart.identity;
+      room.chart.expiry = chart.expiry;
       return;
     }
     if (!room.charts.includes(chart.chartHash)) {
@@ -354,7 +356,8 @@ export class GameRoom {
       }
       this.chartPublisher(room, key, expectedChart, slot, round);
       this.select(room, { ...selected, identity: selected.identity ?? chart.identity }, slot);
-      await this.persist(room, this.advance(room, Date.now()));
+      this.advance(room, Date.now());
+      await this.persist(room, true);
       this.broadcast(room);
       console.log("chart_uploaded", { room: room.code, bytes: length, reused: !retained });
       return json(this.snapshot(room, key));
@@ -854,7 +857,7 @@ export class GameRoom {
       this.lastLobbyPublish = Date.now();
       await registry(this.env, "listing", { code: room.code, listing: {
         roomType: room.roomType ?? room.hostPolicy ?? "fixed", expiry: this.lastLobbyPublish + SESSION, players: active.length, phase: room.phase,
-        title: text(room.chart?.title, 80), locked: !!room.password
+        title: text(room.chart?.title, 80), locked: !!room.password, chartHash: room.chart?.chartHash ?? null
       } });
     }
   }

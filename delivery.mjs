@@ -97,8 +97,8 @@ export class DownloadControl {
     }
   }
 
-  order(source, account, digest = true) {
-    const all = this.policy.routes.map(r => r.mode).filter(mode => this.enabled(mode) &&
+  order(source, account, digest = true, r2Allowed = true) {
+    const all = this.policy.routes.map(r => r.mode).filter(mode => this.enabled(mode) && (mode !== "cloudflare" || r2Allowed) &&
       (mode === "gateway" || mode === "oss" || (source === "server" && digest)));
     if (!this.policy.autoSkip || all.length <= 1) return all;
     const ready = all.filter(mode => {
