@@ -274,6 +274,12 @@ async function accountRoutes(req, res, path) {
     const result = await accounts.login(await accountInput(req));
     return json(res, 200, result, { "set-cookie": sessionCookie(result.token, secureCookies) });
   }
+  if (req.method === "POST" && path === "/api/accounts/display-name") {
+    const account = accounts.session(token);
+    if (!account) throw new AccountError(401, "请先登录谱库账号。");
+    countSubjectAttempt("display-name:" + account.username, 20);
+    return json(res, 200, { account: accounts.changeDisplayName(token, await accountInput(req)) });
+  }
   if (req.method === "POST" && path === "/api/accounts/change-password") {
     countAccountAttempt(req, path, 30);
     const account = accounts.session(token);

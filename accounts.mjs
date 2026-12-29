@@ -55,7 +55,7 @@ function username(value) {
 }
 
 function profile(row) {
-  return { username: row.name, status: row.status, download: Boolean(row.download),
+  return { username: row.name, displayName: row.display_name || row.name, status: row.status, download: Boolean(row.download),
     upload: Boolean(row.upload), registeredAt: row.registered_at };
 }
 
@@ -105,6 +105,7 @@ export class Accounts {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const columns = new Set(this.db.prepare("PRAGMA table_info(accounts)").all().map(row => row.name));
+      if (!columns.has("display_name")) this.db.exec("ALTER TABLE accounts ADD COLUMN display_name TEXT");
       if (!columns.has("registration_ip")) this.db.exec("ALTER TABLE accounts ADD COLUMN registration_ip TEXT");
       if (!columns.has("review_hidden")) {
         this.db.exec("ALTER TABLE accounts ADD COLUMN review_hidden INTEGER NOT NULL DEFAULT 0 CHECK(review_hidden IN (0,1))");
@@ -211,6 +212,21 @@ export class Accounts {
     return row ? profile(row) : null;
   }
 
+  changeDisplayName(token, input) {
+    const unauthorized = () => new AccountError(401, "请先登录谱库账号。");
+    if (!token || !tokenPattern.test(token)) throw unauthorized();
+    const raw = input?.displayName;
+    const name = typeof raw === "string" ? raw.trim().normalize("NFC") : "";
+    // Same UTF-16 budget as the room protocol. Names are labels, never account identifiers.
+    if (!name || name.length > 18 || /[<>\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name) ||
+        !/[^\p{Z}\p{C}\p{M}]/u.test(name)) throw new AccountError(400, "名称请填 1 到 18 个可见字符，不支持尖括号或控制符。");
+    const row = this.db.prepare(`UPDATE accounts SET display_name=?
+      WHERE id=(SELECT account_id FROM account_sessions WHERE digest=? AND expires_at>?)
+      AND status<>'disabled' RETURNING *`).get(name, hashToken(token), Date.now());
+    if (!row) throw unauthorized();
+    return profile(row);
+  }
+
   async changePassword(token, input) {
     const expired = () => new AccountError(401, "请先登录谱库账号。");
     if (!token || !tokenPattern.test(token)) throw expired();
@@ -245,7 +261,7 @@ export class Accounts {
   }
 
   list() {
-    return this.db.prepare(`SELECT id,name,status,download,upload,registered_at,registration_ip,review_hidden FROM accounts
+    return this.db.prepare(`SELECT id,name,display_name,status,download,upload,registered_at,registration_ip,review_hidden FROM accounts
       ORDER BY registered_at DESC, id DESC`).all().map(row => ({ ...profile(row), id: row.id,
         registrationIp: row.registration_ip, hidden: Boolean(row.review_hidden) }));
   }

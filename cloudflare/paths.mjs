@@ -5,7 +5,7 @@ const get = [
   /^\/api\/library\/charts(?:\/(?:duplicates|revision|[a-f0-9]{64}\/(?:download|thumbnail|transfer|identity)))?$/
 ];
 const post = [
-  /^\/api\/accounts\/(?:register|login|logout|change-password|upload-requests(?:\/[a-f0-9]{48}\/package)?)$/,
+  /^\/api\/accounts\/(?:register|login|logout|display-name|change-password|upload-requests(?:\/[a-f0-9]{48}\/package)?)$/,
   /^\/api\/library\/charts(?:\/(?:upload-transfer(?:\/[a-f0-9]{48}\/complete)?|download-receipt\/[a-f0-9-]{36}))?$/
 ];
 export function routed(method, path) {

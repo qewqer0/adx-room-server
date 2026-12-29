@@ -959,7 +959,7 @@ function buildViews() {
 function matches(a, query, after, permission) {
   if (view === 'all' ? a.hidden : stateOf(a) !== view) return false;
   if (after && a.registeredAt <= after) return false;
-  if (query && !a.username.toLowerCase().includes(query) && !(a.registrationIp || '').toLowerCase().includes(query)) return false;
+  if (query && !a.username.toLowerCase().includes(query) && !(a.displayName || '').toLowerCase().includes(query) && !(a.registrationIp || '').toLowerCase().includes(query)) return false;
   if (permission === 'none') return !a.download && !a.upload;
   if (permission === 'both') return a.download && a.upload;
   return !permission || a[permission];
@@ -1009,7 +1009,9 @@ function accountRow(item) {
     label.append(check);
     mark.append(label);
   }
-  col().append(element('strong', item.username));
+  const login = col();
+  login.append(element('strong', item.username));
+  if (item.displayName && item.displayName !== item.username) login.append(element('div','名称 · ' + item.displayName, 'muted'));
   const [date, clock] = zone.format(item.registeredAt).split(' ');
   const time = element('time', date + ' ');
   time.dateTime = new Date(item.registeredAt).toISOString();

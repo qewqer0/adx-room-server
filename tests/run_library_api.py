@@ -314,6 +314,17 @@ def run(root):
         pending = login(new_account["username"])
         assert pending["account"]["status"] == "pending"
         pending_token = pending["token"]
+        rename = "/api/accounts/display-name"
+        assert pending["account"]["displayName"] == new_account["username"]
+        rejected(401, rename, body={"displayName":"visitor"}, authorized=False)
+        for value in ("", "   ", "A" * 19, "a\nb", "<color>", "\u202e", 123, None):
+            rejected(400, rename, body={"displayName":value}, authorization=pending_token)
+        renamed = json.loads(call(rename, {"displayName":"  测试 🎵  ", "username":"catalog-user",
+                                           "download":True}, authorization=pending_token)[2])["account"]
+        assert renamed == {**pending["account"], "displayName":"测试 🎵"}
+        assert login(new_account["username"])["account"] == renamed
+        assert json.loads(call("/api/accounts/me", authorization=pending_token)[2])["account"] == renamed
+        print("Display name fallback, session isolation, pending permissions and re-login: OK")
         rejected(403, catalog, authorization=pending_token)
         payload = fixture("Reviewed chart integration")
         chart_hash, music_hash = content_pair(payload)
